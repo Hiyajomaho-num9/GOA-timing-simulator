@@ -99,15 +99,86 @@ test('byFrame: two entries produce a pulse window', () => {
   assert.equal(levelAt(segs, 250), 0);
 });
 
-test('perFrameInv: inverts every segment level', () => {
+test('perFrameInv: alternates polarity across odd and even frames', () => {
+  const frameTotal = linePcnt * timing.vtotal;
   const gpo = baseGpo({
     repeatMode: 0,
     perFrameInv: true,
-    entries: [entry(0, 0, 10, 1)],
+    entries: [entry(0, 0, 10, 1), entry(1, 0, 30, 0)],
   });
-  const segs = simulateGpoWindow(gpo, timing, true, 1);
-  assert.equal(levelAt(segs, 0), 1); // inverted: was low -> high
-  assert.equal(levelAt(segs, 20), 0); // was high -> low
+  const segs = simulateGpoWindow(gpo, timing, true, 3);
+  // Frame 0 (even): normal -> [0,10)=0, [10,30)=1
+  assert.equal(levelAt(segs, 5), 0);
+  assert.equal(levelAt(segs, 20), 1);
+  // Frame 1 (odd): inverted -> [0,10)=1, [10,30)=0
+  assert.equal(levelAt(segs, frameTotal + 5), 1);
+  assert.equal(levelAt(segs, frameTotal + 20), 0);
+  // Frame 2 (even): back to normal
+  assert.equal(levelAt(segs, 2 * frameTotal + 5), 0);
+  assert.equal(levelAt(segs, 2 * frameTotal + 20), 1);
+});
+
+test('mask: supports cross-frame wrap-around when Region_VEND < Region_VST', () => {
+  // Wrap window: VST=11, PST=100; VEND=10, PEND=200
+  // Inside pass-through: [0, L10.P200) U [L11.P100, frameTotal).
+  // Masked to Region_other_Value=0 ONLY during [L10.P200, L11.P100).
+  const gpo = baseGpo({
+    repeatMode: 0,
+    maskEnabled: true,
+    regionVst: 11,
+    regionPst: 100,
+    regionVend: 10,
+    regionPend: 200,
+    regionOtherValue: 0,
+    entries: [entry(0, 0, 0, 1)],
+  });
+  const segs = simulateGpoWindow(gpo, timing, false, 2);
+  const frameTotal = linePcnt * timing.vtotal;
+  assert.equal(levelAt(segs, 5 * linePcnt + 50), 1); // before VEND: pass-through
+  assert.equal(levelAt(segs, 10 * linePcnt + 150), 1); // just before VEND.PEND: pass-through
+  assert.equal(levelAt(segs, 10 * linePcnt + 250), 0); // inside blanking mask: Region_other_Value=0
+  assert.equal(levelAt(segs, 11 * linePcnt + 50), 0); // still before VST.PST: masked
+  assert.equal(levelAt(segs, 11 * linePcnt + 150), 1); // after VST.PST: pass-through again
+  assert.equal(levelAt(segs, frameTotal + 2 * linePcnt + 50), 1); // next frame head: pass-through
+  assert.equal(levelAt(segs, frameTotal + 10 * linePcnt + 300), 0); // next frame masked band
+});
+
+test('combin: multi-level topological cascade (GPO3 -> GPO2 -> GPO1) and cycle guard', () => {
+  const g1 = baseGpo({ index: 1, group: 'GPO1', entries: [entry(0, 0, 10, 1), entry(1, 0, 50, 0)] });
+  const g2 = baseGpo({ index: 2, group: 'GPO2', combinType: 2, combinSel: 1, entries: [entry(0, 0, 40, 1), entry(1, 0, 80, 0)] }); // OR with g1 -> [10,80)
+  const g3 = baseGpo({ index: 3, group: 'GPO3', combinType: 1, combinSel: 2, entries: [entry(0, 0, 20, 1), entry(1, 0, 70, 0)] }); // AND with g2_out -> [20,70)
+  const out3 = simulateGpoOutWindow(g3, [g1, g2, g3], timing, true, 1);
+  // At pcnt=25: g1=1, g2_raw=0, g2_out=1, g3_raw=1 -> g3_out MUST be 1 (only true with topological combin!)
+  assert.equal(levelAt(out3, 25), 1);
+  assert.equal(levelAt(out3, 15), 0);
+  assert.equal(levelAt(out3, 75), 0);
+
+  // Cycle guard: A -> B -> A must not infinite-loop and must emit a warning in simulateProject
+  const c1 = baseGpo({ index: 10, group: 'GPO10_A', combinType: 2, combinSel: 11, entries: [entry(0, 0, 10, 1)] });
+  const c2 = baseGpo({ index: 11, group: 'GPO11_B', combinType: 2, combinSel: 10, entries: [entry(0, 0, 20, 1)] });
+  const sim = simulateProject({
+    timing,
+    gpos: [c1, c2],
+    levelShifter: { model: 'none' },
+    measurements: [],
+    patches: [],
+    dirty: false,
+  });
+  assert.ok(sim.warnings.some((w) => w.includes('循环引用')));
+});
+
+test('detectFamilies: recognizes VST naming as STV family', () => {
+  const vst = baseGpo({ index: 1, group: 'GPO1_VST', label: 'VST', repeatMode: 1, entries: [entry(0, 0, 0, 1)] });
+  const sim = simulateProject({
+    timing,
+    gpos: [vst],
+    levelShifter: { model: 'none' },
+    measurements: [],
+    patches: [],
+    dirty: false,
+  });
+  const stvFamily = sim.families.find((f) => f.id === 'stv');
+  assert.equal(stvFamily?.rawGpo, 1);
 });
 
 test('mask: outside gate region outputs Region_other_Value', () => {

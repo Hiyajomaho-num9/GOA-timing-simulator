@@ -259,6 +259,9 @@ export type ParsedWorkbook = {
   timing: TimingBase;
   gpioRows: SheetRow[];
   gpos: GpoConfig[];
+  sourceFormat?: 'xlsx' | 'xls';
+  wasEncrypted?: boolean;
+  panelInterface?: string;
 };
 
 export type SimulationResult = {

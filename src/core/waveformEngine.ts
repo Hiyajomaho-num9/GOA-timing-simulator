@@ -206,10 +206,15 @@ export function createWaveformEngine(project: DraftProject): WaveformEngine {
     let needsSteadyAnchor = byLineHasTransient(gpo, timing);
 
     if (resolver.useOut) {
-      const other = project.gpos.find((item) => item.index === gpo.combinSel);
-      if (other && ![0, 4, 5, 6].includes(gpo.combinType)) {
+      const visited = new Set<number>([gpo.index]);
+      let current: GpoConfig | undefined = gpo;
+      while (current && ![0, 4, 5, 6].includes(current.combinType)) {
+        const other = gposByIndex.get(current.combinSel);
+        if (!other || visited.has(other.index)) break;
+        visited.add(other.index);
         cycleLines = lcm(cycleLines, cycleLinesForGpo(other, timing));
         needsSteadyAnchor ||= byLineHasTransient(other, timing);
+        current = other;
       }
     }
 
@@ -225,9 +230,16 @@ export function createWaveformEngine(project: DraftProject): WaveformEngine {
     if (!gpo) return 0;
     let out = byLineHasTransient(gpo, timing) ? Math.max(1, gpo.repeatCount + 1) * timing.pcntPerLine : 0;
     if (resolver.useOut) {
-      const other = project.gpos.find((item) => item.index === gpo.combinSel);
-      if (other && ![0, 4, 5, 6].includes(gpo.combinType) && byLineHasTransient(other, timing)) {
-        out = Math.max(out, Math.max(1, other.repeatCount + 1) * timing.pcntPerLine);
+      const visited = new Set<number>([gpo.index]);
+      let current: GpoConfig | undefined = gpo;
+      while (current && ![0, 4, 5, 6].includes(current.combinType)) {
+        const other = gposByIndex.get(current.combinSel);
+        if (!other || visited.has(other.index)) break;
+        visited.add(other.index);
+        if (byLineHasTransient(other, timing)) {
+          out = Math.max(out, Math.max(1, other.repeatCount + 1) * timing.pcntPerLine);
+        }
+        current = other;
       }
     }
     return out;
@@ -318,9 +330,17 @@ export function createWaveformEngine(project: DraftProject): WaveformEngine {
 }
 
 function cycleLinesForGpo(gpo: GpoConfig, timing: TimingBase): number {
-  if (gpo.repeatMode === 1) return Math.max(1, gpo.repeatCount + 1) * timing.vtotal;
-  const periodLines = Math.max(1, gpo.repeatCount + 1);
-  return gpo.maskEnabled ? lcm(periodLines, timing.vtotal) : periodLines;
+  let cycle: number;
+  if (gpo.repeatMode === 1) {
+    cycle = Math.max(1, gpo.repeatCount + 1) * timing.vtotal;
+  } else {
+    const periodLines = Math.max(1, gpo.repeatCount + 1);
+    cycle = gpo.maskEnabled ? lcm(periodLines, timing.vtotal) : periodLines;
+  }
+  if (gpo.perFrameInv) {
+    cycle = lcm(cycle, 2 * timing.vtotal);
+  }
+  return cycle;
 }
 
 function byLineHasTransient(gpo: GpoConfig, timing: TimingBase): boolean {

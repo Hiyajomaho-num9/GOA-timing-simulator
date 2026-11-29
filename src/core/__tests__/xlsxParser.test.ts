@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx';
 import { parseXlsxBuffer } from '../xlsxParser';
+import { decodeGraffitoString, md5 } from '../mtkXlsDecrypt';
 
 // Build a minimal MT9216-style workbook with Panel + GPIO sheets.
 function buildWorkbook(): ArrayBuffer {
@@ -77,4 +78,50 @@ test('parseXlsxBuffer: cell refs captured for patch round-trip', () => {
 test('parseXlsxBuffer: detectSocProfile picks MT9603 from filename', () => {
   const parsed = parseXlsxBuffer(buildWorkbook(), 'MT9603_sample.xlsx', 60);
   assert.equal(parsed.soc, 'mt9603');
+});
+
+test('parseXlsxBuffer: skips Attribute=ignore rows and mismatched Interface rows', () => {
+  const wb = XLSX.utils.book_new();
+  const version = XLSX.utils.aoa_to_sheet([
+    ['Item', 'Value'],
+    ['Panel Interface', 'CSPI'],
+    ['Project Name', '9603_TEST_60'],
+  ]);
+  XLSX.utils.book_append_sheet(wb, version, 'Version');
+  const panel = XLSX.utils.aoa_to_sheet([
+    ['ID', 'Name', 'Attribute', 'Value'],
+    ['36', 'PanelHTotal', 'ignore', 9999],
+    ['36', 'PanelHTotal', '', 4400],
+    ['16', 'PanelVTotal', '', 2250],
+  ]);
+  XLSX.utils.book_append_sheet(wb, panel, 'Panel');
+  const gpio = XLSX.utils.aoa_to_sheet([
+    ['Group', 'Name', 'Attribute', 'Note', 'Interface', 'Bank', 'Sub-Bank', 'Address', 'Pad', 'CName', 'Value'],
+    ['GPO1_STV', 'gpo1_entry0_enable', '', '', '', '', '', '', '', '', 1],
+    ['GPO1_STV', 'gpo1_entry0_Trigger_Value', '', '', '', '', '', '', '', '', 1],
+    ['GPO1_STV', 'gpo1_entry0_cmd0_FCNT', '', '', '', '', '', '', '', '', 0],
+    ['GPO1_STV', 'gpo1_entry0_cmd1_LCNT', '', '', '', '', '', '', '', '', 10],
+    ['GPO1_STV', 'gpo1_entry0_cmd2_PCNT', '', '', 'CEDS', '', '', '', '', '', 999],
+    ['GPO1_STV', 'gpo1_entry0_cmd2_PCNT', '', '', 'CSPI', '', '', '', '', '', 500],
+    ['GPO9_DEAD', 'gpo9_entry0_enable', 'Ignore', '', '', '', '', '', '', '', 1],
+    ['GPO9_DEAD', 'gpo9_entry0_cmd2_PCNT', 'Ignore', '', '', '', '', '', '', '', 123],
+  ]);
+  XLSX.utils.book_append_sheet(wb, gpio, 'GPIO');
+  const bytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  const parsed = parseXlsxBuffer(bytes, 'renamed.xlsx', 60, 'auto');
+  assert.equal(parsed.soc, 'mt9603');
+  assert.equal(parsed.panelInterface, 'CSPI');
+  assert.equal(parsed.timing.panelHtotal, 4400);
+  assert.equal(parsed.gpos.length, 1);
+  assert.equal(parsed.gpos[0].entries[0].pcnt, 500);
+});
+
+test('mtkXlsDecrypt: pure-TS MD5 and Graffito ** XOR decoder match RFC 1321 and MTK spec', () => {
+  const hex = (bytes: Uint8Array) => Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+  assert.equal(hex(md5(new Uint8Array([]))), 'd41d8cd98f00b204e9800998ecf8427e');
+  assert.equal(hex(md5(new TextEncoder().encode('abc'))), '900150983cd24fb0d6963f7d28e17f72');
+  // Encode "MT9603" with XOR_KEY = [100, 89, 10, 10, 89, 100]
+  const key = [100, 89, 10, 10, 89, 100];
+  const encoded = '**' + Array.from('MT9603').map((ch, i) => String(ch.charCodeAt(0) ^ key[i % 6])).join('**');
+  assert.equal(decodeGraffitoString(encoded), 'MT9603');
 });

@@ -30,3 +30,22 @@ test('window queries match continuous simulation across periods, masks, inversio
     }
   }
 });
+
+test('window queries match continuous simulation for cross-frame wrap mask and cascaded combin', () => {
+  const t = makeTimingBase(99, 10, 100);
+  const frame = t.pcntPerLine * t.vtotal;
+  const g1 = gpo({ index: 1, group: 'GPO1', repeatMode: 0, repeatCount: 0, maskEnabled: true, regionVst: 8, regionPst: 20, regionVend: 2, regionPend: 60, entries: [entry(0, 0, 10, 1), entry(1, 0, 50, 0)] });
+  const g2 = gpo({ index: 2, group: 'GPO2', repeatMode: 1, repeatCount: 1, combinType: 2, combinSel: 1, entries: [entry(0, 3, 0, 1, { frameCount: 0 }), entry(1, 6, 0, 0, { frameCount: 0 })] });
+  const g3 = gpo({ index: 3, group: 'GPO3', repeatMode: 0, repeatCount: 1, combinType: 3, combinSel: 2, entries: [entry(0, 0, 30, 1), entry(1, 1, 30, 0)] });
+  const p = { ...project([g1, g2, g3]), timing: t };
+  const engine = createWaveformEngine(p);
+  const ref = simulateGpoOutWindow(g3, p.gpos, t, false, 4);
+  for (let f = 0; f < 4; f += 1) {
+    const start = f * frame + 5;
+    const end = (f + 1) * frame - 5;
+    const actual = engine.querySignals({ signalIds: ['gpo:3:merge'], startPcnt: start, endPcnt: end, pixelWidth: 1000, mode: 'exact' });
+    for (let at = start; at < end; at += 13) {
+      assert.equal(levelAt(actual, at), levelAt(ref, at), `frame=${f} at=${at}`);
+    }
+  }
+});

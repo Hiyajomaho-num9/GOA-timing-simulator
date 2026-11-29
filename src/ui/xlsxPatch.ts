@@ -1,10 +1,84 @@
 // Patch only the selected sheet ZIP entries; preserve cell attributes and unrelated ZIP members.
 import { DOMParser, XMLSerializer, type Document, type Element } from '@xmldom/xmldom';
 import { strFromU8, strToU8, unzipSync, zipSync, type Unzipped } from 'fflate';
-import type { DraftProject } from '../core/types';
+import * as XLSX from 'xlsx';
+import type { DraftProject, PatchItem } from '../core/types';
 
 const REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const XML_NS = 'http://www.w3.org/XML/1998/namespace';
+
+/**
+ * Coalesce chronological patches per (sheet, cell) into net effective diffs.
+ * Drops entries whose final value equals their original value.
+ */
+export function coalescePatches(patches: PatchItem[]): PatchItem[] {
+  const map = new Map<string, PatchItem>();
+  for (const patch of patches) {
+    const key = `${patch.sheet}!${patch.cell.toUpperCase()}`;
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, { ...patch, cell: patch.cell.toUpperCase() });
+    } else {
+      existing.newValue = patch.newValue;
+      existing.group = patch.group;
+      existing.name = patch.name;
+    }
+  }
+  return [...map.values()].filter((item) => item.oldValue !== item.newValue);
+}
+
+/**
+ * Export a patched workbook from an in-memory SheetJS WorkBook (used when
+ * the imported source was .xls / encrypted .xls where ZIP patching is unavailable).
+ */
+export function exportPatchedWorkbook(
+  workbook: XLSX.WorkBook,
+  patches: PatchItem[],
+  bookType: 'xlsx' | 'biff8' = 'xlsx',
+): Uint8Array {
+  const effective = coalescePatches(patches);
+  // Clone workbook via write+read or shallow-copy sheets so we don't mutate parsed original.
+  const clonedSheets: Record<string, XLSX.WorkSheet> = {};
+  for (const name of workbook.SheetNames) {
+    const src = workbook.Sheets[name];
+    if (!src) continue;
+    const copy: XLSX.WorkSheet = {};
+    for (const k of Object.keys(src)) {
+      const val = src[k];
+      copy[k] = val && typeof val === 'object' ? { ...val } : val;
+    }
+    clonedSheets[name] = copy;
+  }
+  const copyWb: XLSX.WorkBook = {
+    SheetNames: [...workbook.SheetNames],
+    Sheets: clonedSheets,
+  };
+  if (bookType === 'xlsx' && workbook.Props) {
+    copyWb.Props = { ...workbook.Props };
+  }
+  for (const patch of effective) {
+    cellPosition(patch.cell);
+    if (typeof patch.newValue === 'number' && !Number.isFinite(patch.newValue)) {
+      throw new Error('不能导出非有限数值：' + patch.cell);
+    }
+    const sheet = copyWb.Sheets[patch.sheet];
+    if (!sheet) throw new Error('找不到工作表：' + patch.sheet);
+    const addr = patch.cell.toUpperCase();
+    if (patch.newValue === null) {
+      delete sheet[addr];
+    } else if (typeof patch.newValue === 'number') {
+      sheet[addr] = { ...(sheet[addr] as XLSX.CellObject | undefined), t: 'n', v: patch.newValue };
+      delete (sheet[addr] as XLSX.CellObject).f;
+      delete (sheet[addr] as XLSX.CellObject).w;
+    } else {
+      sheet[addr] = { ...(sheet[addr] as XLSX.CellObject | undefined), t: 's', v: patch.newValue };
+      delete (sheet[addr] as XLSX.CellObject).f;
+      delete (sheet[addr] as XLSX.CellObject).w;
+    }
+  }
+  const out = XLSX.write(copyWb, { type: 'array', bookType }) as ArrayBuffer | Uint8Array;
+  return out instanceof Uint8Array ? out : new Uint8Array(out);
+}
 
 export function patchXlsxZip(source: ArrayBuffer, patches: DraftProject['patches']): Uint8Array {
   const zip = unzipSync(new Uint8Array(source));

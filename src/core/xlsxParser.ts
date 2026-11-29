@@ -1,29 +1,50 @@
 import * as XLSX from 'xlsx';
 import type { CellRef, CombinType, EntryEncoding, GpoConfig, GpoEntry, LogicLevel, ParsedWorkbook, SheetRow, SocProfile } from './types';
 import { makeTimingBase } from './time';
+import { decodeWorkbookGraffito, decryptMtkXlsBuffer } from './mtkXlsDecrypt';
 
 const GPIO_SHEET = 'GPIO';
 const PANEL_SHEET = 'Panel';
 const VALUE_COL_GPIO = 10;
 const VALUE_COL_PANEL = 3;
+const ATTR_COL = 2;
+const INTERFACE_COL_GPIO = 4;
 export type SocProfileSelection = SocProfile | 'auto';
 
 export function parseXlsxBuffer(buffer: ArrayBuffer, fileName: string, frameRate = 60, socProfile: SocProfileSelection = 'auto'): ParsedWorkbook {
   if (!Number.isFinite(frameRate) || frameRate <= 0) throw new Error('frameRate 必须是正数。');
-  const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
+  const decrypted = decryptMtkXlsBuffer(buffer);
+  const workbook = XLSX.read(decrypted.buffer, { type: 'array', cellDates: false });
+  decodeWorkbookGraffito(workbook);
   for (const name of [PANEL_SHEET, GPIO_SHEET]) {
     if (!workbook.Sheets[name]) throw new Error('XLSX 缺少必需工作表：' + name);
   }
-  const soc = socProfile === 'auto' ? detectSocProfile(workbook, fileName) : socProfile;
+  const panelInterface = detectPanelInterface(workbook);
+  const soc = socProfile === 'auto' ? detectSocProfile(workbook, fileName, panelInterface) : socProfile;
   const timing = parseTiming(workbook, frameRate, soc);
-  const gpioRows = parseRows(workbook, GPIO_SHEET, VALUE_COL_GPIO);
+  const gpioRows = parseRows(workbook, GPIO_SHEET, VALUE_COL_GPIO, {
+    filterAttribute: true,
+    interfaceCol: INTERFACE_COL_GPIO,
+    activeInterface: panelInterface,
+  });
   const gpos = buildGpos(gpioRows, soc);
-  if (!gpos.some(gpo => gpo.entries.length > 0)) throw new Error('GPIO 工作表没有可识别的 GPO entry。');
-  return { workbook, fileName, soc, timing, gpioRows, gpos };
+  if (!gpos.some((gpo) => gpo.entries.length > 0)) throw new Error('GPIO 工作表没有可识别的 GPO entry。');
+  const sourceFormat: 'xlsx' | 'xls' = decrypted.isOle2 || /\.xls$/i.test(fileName) ? 'xls' : 'xlsx';
+  return {
+    workbook,
+    fileName,
+    soc,
+    timing,
+    gpioRows,
+    gpos,
+    sourceFormat,
+    wasEncrypted: decrypted.wasEncrypted,
+    panelInterface,
+  };
 }
 
 function parseTiming(workbook: XLSX.WorkBook, frameRate = 60, soc: SocProfile = 'mt9216') {
-  const panelRows = parseRows(workbook, PANEL_SHEET, VALUE_COL_PANEL);
+  const panelRows = parseRows(workbook, PANEL_SHEET, VALUE_COL_PANEL, { filterAttribute: true });
   const htotalRegister = requiredCount(panelRows, 'PanelHTotal', soc === 'mt9603' ? 2 : 0);
   const vtotal = requiredCount(panelRows, 'PanelVTotal', 1);
   const panelMinHtotal = findNumeric(panelRows, 'PanelMinHTotal');
@@ -41,7 +62,13 @@ function requiredCount(rows: SheetRow[], name: string, minimum: number): number 
   return value;
 }
 
-function parseRows(workbook: XLSX.WorkBook, sheetName: string, valueCol: number): SheetRow[] {
+type ParseRowOptions = {
+  filterAttribute?: boolean;
+  interfaceCol?: number;
+  activeInterface?: string;
+};
+
+function parseRows(workbook: XLSX.WorkBook, sheetName: string, valueCol: number, options: ParseRowOptions = {}): SheetRow[] {
   const sheet = workbook.Sheets[sheetName];
   if (!sheet || !sheet['!ref']) return [];
   const range = XLSX.utils.decode_range(sheet['!ref']);
@@ -50,6 +77,11 @@ function parseRows(workbook: XLSX.WorkBook, sheetName: string, valueCol: number)
     const group = cellText(sheet, r, 0);
     const name = cellText(sheet, r, 1);
     if (!group && !name) continue;
+    if (options.filterAttribute && isIgnoredAttribute(cellText(sheet, r, ATTR_COL))) continue;
+    if (options.interfaceCol !== undefined && options.activeInterface) {
+      const rowIface = cellText(sheet, r, options.interfaceCol);
+      if (rowIface && !matchesInterface(rowIface, options.activeInterface)) continue;
+    }
     const valueAddress = XLSX.utils.encode_cell({ r, c: valueCol });
     rows.push({
       sheet: sheetName,
@@ -61,6 +93,36 @@ function parseRows(workbook: XLSX.WorkBook, sheetName: string, valueCol: number)
     });
   }
   return rows;
+}
+
+function isIgnoredAttribute(attr: string): boolean {
+  return attr.trim().toLowerCase() === 'ignore';
+}
+
+function matchesInterface(rowIface: string, activeInterface: string): boolean {
+  const target = activeInterface.trim().toLowerCase();
+  if (!target) return true;
+  const tokens = rowIface
+    .toLowerCase()
+    .split(/[,;/|\s]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (tokens.length === 0) return true;
+  return tokens.some((token) => token === target || token === 'all');
+}
+
+function detectPanelInterface(workbook: XLSX.WorkBook): string | undefined {
+  const version = workbook.Sheets.Version;
+  if (!version || !version['!ref']) return undefined;
+  const range = XLSX.utils.decode_range(version['!ref']);
+  for (let r = range.s.r; r <= Math.min(range.e.r, range.s.r + 40); r += 1) {
+    const key = cellText(version, r, 0).toLowerCase();
+    if (key === 'panel interface' || key === 'interface') {
+      const value = cellText(version, r, 1);
+      if (value) return value;
+    }
+  }
+  return undefined;
 }
 
 function findNumeric(rows: SheetRow[], name: string): number | undefined {
@@ -210,13 +272,14 @@ function asLevel(value: number): LogicLevel {
   return value ? 1 : 0;
 }
 
-function detectSocProfile(workbook: XLSX.WorkBook, fileName: string): SocProfile {
+function detectSocProfile(workbook: XLSX.WorkBook, fileName: string, panelInterface?: string): SocProfile {
   if (/9603|9633|9618/i.test(fileName)) return 'mt9603';
   const main = workbook.Sheets.Main;
   const version = workbook.Sheets.Version;
   const mainText = main ? JSON.stringify(XLSX.utils.sheet_to_json(main, { header: 1, raw: false, defval: '' })).toLowerCase() : '';
   const versionText = version ? JSON.stringify(XLSX.utils.sheet_to_json(version, { header: 1, raw: false, defval: '' })).toLowerCase() : '';
-  if (/mt9603|mt9633|mt9618|cmpi|tcon[_\s-]*less/.test(`${mainText} ${versionText}`)) return 'mt9603';
+  const combined = `${mainText} ${versionText} ${(panelInterface ?? '').toLowerCase()}`;
+  if (/(?:^|[^0-9])(?:mt)?96(?:03|33|18)(?:[^0-9]|$)|cmpi|cspi|chpi|ceds|tcon[_\s-]*less/.test(combined)) return 'mt9603';
   return 'mt9216';
 }
 

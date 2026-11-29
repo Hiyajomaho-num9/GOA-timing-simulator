@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DOMParser } from '@xmldom/xmldom';
 import { strFromU8, strToU8, zipSync, unzipSync } from 'fflate';
 import * as XLSX from 'xlsx';
-import { patchXlsxZip } from '../xlsxPatch';
+import { coalescePatches, exportPatchedWorkbook, patchXlsxZip } from '../xlsxPatch';
 import { parseXlsxBuffer } from '../../core/xlsxParser';
 import { applyEntryChanges } from '../../core/entryEdits';
 import { addMeasurement } from '../../core/measurements';
@@ -81,4 +81,23 @@ test('editing/export integration: edit → measure → export → reimport keeps
   assert.equal(simulateProject({ ...p, gpos: restored.gpos }).measurements[0].deltaPcnt, 40);
   const xlsx = XLSX.read(out, { type: 'array' });
   assert.equal(xlsx.Sheets.GPIO[p.patches[0].cell].v, 50);
+});
+
+test('coalescePatches and exportPatchedWorkbook support net diffs and biff8/xlsx output', () => {
+  const coalesced = coalescePatches([
+    patch('K1', 20),
+    patch('K1', 30),
+    patch('K2', 10), // oldValue=10, newValue=10 -> no-op dropped
+  ]);
+  assert.equal(coalesced.length, 1);
+  assert.equal(coalesced[0].cell, 'K1');
+  assert.equal(coalesced[0].oldValue, 10);
+  assert.equal(coalesced[0].newValue, 30);
+
+  const bytes = workbook();
+  const parsed = parseXlsxBuffer(bytes, 'sample.xlsx', 60);
+  const targetCell = parsed.gpos[0].entries[0].cells.pcnt!;
+  const outXls = exportPatchedWorkbook(parsed.workbook, [{ ...patch(targetCell.address, 42), sheet: targetCell.sheet }], 'biff8');
+  const restored = parseXlsxBuffer(outXls.buffer.slice(outXls.byteOffset, outXls.byteOffset + outXls.byteLength) as ArrayBuffer, 'patched.xls', 60);
+  assert.equal(restored.gpos[0].entries[0].pcnt, 42);
 });

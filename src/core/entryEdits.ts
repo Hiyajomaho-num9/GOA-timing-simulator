@@ -34,16 +34,41 @@ export function entryPositionError(gpo: GpoConfig, entry: GpoEntry, next: EntryP
   return entryValidationErrors(gpo, { ...entry, ...next }, timing)[0];
 }
 
+function euclideanMod(value: number, divisor: number): number {
+  return ((value % divisor) + divisor) % divisor;
+}
+
 export function offsetEntryPosition(entry: GpoEntry, deltaPcnt: number, timing: TimingBase): EntryPosition {
   const at = entry.lcnt * timing.pcntPerLine + entry.pcnt + deltaPcnt;
-  return { lcnt: Math.floor(at / timing.pcntPerLine), pcnt: at % timing.pcntPerLine };
+  return { lcnt: Math.floor(at / timing.pcntPerLine), pcnt: euclideanMod(at, timing.pcntPerLine) };
 }
 
 export function draggedEntryPosition(gpo: GpoConfig, entry: GpoEntry, timing: TimingBase, at: number, periodStart: number): EntryPosition {
   // FCNT already supplies the frame offset; LCNT must remain within that frame.
   const frameOffset = gpo.repeatMode === 1 ? entry.frameCount * timing.pcntPerLine * timing.vtotal : 0;
   const relative = at - periodStart - frameOffset;
-  return { lcnt: Math.floor(relative / timing.pcntPerLine), pcnt: relative % timing.pcntPerLine };
+  return { lcnt: Math.floor(relative / timing.pcntPerLine), pcnt: euclideanMod(relative, timing.pcntPerLine) };
+}
+
+/**
+ * Snap a position that fell into the MT9603 hardware PCNT blind zone
+ * (pcntMax + 1 .. pcntPerLine - 1) to the nearest legal boundary for
+ * smooth interactive dragging / nudging.
+ */
+export function snapEntryPositionToValidPcnt(
+  pos: EntryPosition,
+  timing: TimingBase,
+  direction: -1 | 0 | 1 = 0,
+): { position: EntryPosition; snapped: boolean } {
+  if (pos.pcnt <= timing.pcntMax || pos.pcnt >= timing.pcntPerLine) {
+    return { position: pos, snapped: false };
+  }
+  const mid = (timing.pcntMax + timing.pcntPerLine) / 2;
+  const goNextLine = direction > 0 || (direction === 0 && pos.pcnt >= mid);
+  if (goNextLine && pos.lcnt + 1 < timing.vtotal) {
+    return { position: { lcnt: pos.lcnt + 1, pcnt: 0 }, snapped: true };
+  }
+  return { position: { lcnt: pos.lcnt, pcnt: timing.pcntMax }, snapped: true };
 }
 
 /** Validate every change and source cell before mutating the entry or patch list. */

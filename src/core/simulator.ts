@@ -32,17 +32,22 @@ export function simulateProject(project: DraftProject): SimulationResult {
   const rawSignals = new Map<number, SignalTrace>();
   const mergeSignals = new Map<number, SignalTrace>();
 
+  const rawCache = new Map<number, Segment[]>();
+  const outCache = new Map<number, Segment[]>();
+  const gpoByIndex = new Map<number, GpoConfig>(project.gpos.map((g) => [g.index, g]));
+  const frameTotal = linePcnt * timing.vtotal;
+
   for (const gpo of project.gpos) {
     const segments = simulateGpoBase(gpo, timing, false);
+    rawCache.set(gpo.index, segments);
     rawSignals.set(gpo.index, makeSignal(`gpo${gpo.index}:raw`, `${gpo.group} raw`, 'raw', segments, gpo.index));
   }
 
   for (const gpo of project.gpos) {
-    const own = rawSignals.get(gpo.index)?.segments ?? [];
-    const other = rawSignals.get(gpo.combinSel)?.segments ?? [];
-    const merged = applyCombin(gpo.combinType, own, other, linePcnt * timing.vtotal);
+    const merged = resolveGpoOutRecursive(gpo.index, gpoByIndex, rawCache, outCache, timing, false, 1, new Set<number>(), warnings);
     mergeSignals.set(gpo.index, makeSignal(`gpo${gpo.index}:merge`, `${gpo.group} merge`, 'merge', merged, gpo.index));
   }
+  void frameTotal;
 
   const families = detectFamilies(project.gpos);
   const signals = buildDisplaySignals(families, rawSignals, mergeSignals, project.rstGpo);
@@ -174,17 +179,81 @@ export function simulateGpoWindow(gpo: GpoConfig, timing: TimingBase, bypassMask
     return gpo.repeatMode === 0 ? aa - bb || a.index - b.index : a.frameCount - b.frameCount || aa - bb || a.index - b.index;
   });
   let segments = gpo.repeatMode === 0 ? byLineSegments(gpo, enabled, timing, frameWindow) : byFrameSegments(gpo, enabled, timing, frameWindow);
-  if (gpo.perFrameInv) segments = segments.map((s) => ({ ...s, level: invert(s.level) }));
+  if (gpo.perFrameInv) segments = applyPerFrameInversion(segments, frameTotal, Math.max(total, frameTotal));
   if (!bypassMask) segments = applyMask(segments, gpo, timing, frameWindow);
   return normalizeSegments(segments, Math.max(total, frameTotal));
 }
 
 export function simulateGpoOutWindow(gpo: GpoConfig, gpos: GpoConfig[], timing: TimingBase, bypassMask: boolean, frameWindow: number): Segment[] {
+  const gpoByIndex = new Map<number, GpoConfig>(gpos.map((item) => [item.index, item]));
+  if (!gpoByIndex.has(gpo.index)) gpoByIndex.set(gpo.index, gpo);
+  const rawCache = new Map<number, Segment[]>();
+  const outCache = new Map<number, Segment[]>();
+  return resolveGpoOutRecursive(gpo.index, gpoByIndex, rawCache, outCache, timing, bypassMask, frameWindow, new Set<number>());
+}
+
+function resolveGpoOutRecursive(
+  gpoIndex: number,
+  gpoByIndex: Map<number, GpoConfig>,
+  rawCache: Map<number, Segment[]>,
+  outCache: Map<number, Segment[]>,
+  timing: TimingBase,
+  bypassMask: boolean,
+  frameWindow: number,
+  visiting: Set<number>,
+  warnings?: string[],
+): Segment[] {
+  const cached = outCache.get(gpoIndex);
+  if (cached) return cached;
+  const gpo = gpoByIndex.get(gpoIndex);
+  if (!gpo) return [];
   const total = timing.pcntPerLine * timing.vtotal * Math.max(1, frameWindow);
-  const own = simulateGpoWindow(gpo, timing, bypassMask, frameWindow);
-  const otherGpo = gpos.find((item) => item.index === gpo.combinSel);
-  const other = otherGpo ? simulateGpoWindow(otherGpo, timing, bypassMask, frameWindow) : [];
-  return applyCombin(gpo.combinType, own, other, total);
+  let own = rawCache.get(gpoIndex);
+  if (!own) {
+    own = simulateGpoWindow(gpo, timing, bypassMask, frameWindow);
+    rawCache.set(gpoIndex, own);
+  }
+  const needsOther = gpo.combinType === 1 || gpo.combinType === 2 || gpo.combinType === 3 || gpo.combinType === 7;
+  if (!needsOther) {
+    const merged = applyCombin(gpo.combinType, own, [], total);
+    outCache.set(gpoIndex, merged);
+    return merged;
+  }
+
+  visiting.add(gpoIndex);
+  let other: Segment[] = [];
+  const otherGpo = gpoByIndex.get(gpo.combinSel);
+  if (otherGpo) {
+    if (visiting.has(otherGpo.index)) {
+      warnings?.push(`${gpo.group}: combin 链路存在循环引用 (GPO${otherGpo.index})，已回退使用 raw 波形。`);
+      other = rawCache.get(otherGpo.index) ?? simulateGpoWindow(otherGpo, timing, bypassMask, frameWindow);
+      rawCache.set(otherGpo.index, other);
+    } else {
+      other = resolveGpoOutRecursive(otherGpo.index, gpoByIndex, rawCache, outCache, timing, bypassMask, frameWindow, visiting, warnings);
+    }
+  }
+  visiting.delete(gpoIndex);
+
+  const merged = applyCombin(gpo.combinType, own, other, total);
+  outCache.set(gpoIndex, merged);
+  return merged;
+}
+
+function applyPerFrameInversion(segments: Segment[], frameTotal: number, total: number): Segment[] {
+  if (frameTotal <= 0) return segments;
+  const out: Segment[] = [];
+  for (const seg of segments) {
+    let cursor = Math.max(0, seg.start);
+    const segEnd = Math.min(total, seg.end);
+    while (cursor < segEnd) {
+      const frame = Math.floor(cursor / frameTotal);
+      const nextBoundary = Math.min(segEnd, (frame + 1) * frameTotal);
+      const level: LogicLevel = frame % 2 === 1 ? invert(seg.level) : seg.level;
+      out.push({ start: cursor, end: nextBoundary, level, source: seg.source });
+      cursor = nextBoundary;
+    }
+  }
+  return out;
 }
 
 function byFrameSegments(gpo: GpoConfig, entries: GpoConfig['entries'], timing: TimingBase, frameWindow: number): Segment[] {
@@ -295,15 +364,39 @@ function applyMask(segments: Segment[], gpo: GpoConfig, timing: TimingBase, fram
 function maskGateWindows(gpo: GpoConfig, timing: TimingBase, frameWindow: number): Array<{ start: number; end: number }> {
   const total = timing.pcntPerLine * timing.vtotal * Math.max(1, frameWindow);
   const frameTotal = timing.pcntPerLine * timing.vtotal;
-  const windows: Array<{ start: number; end: number }> = [];
-  for (let frame = 0; frame < Math.max(1, frameWindow); frame += 1) {
+  const relStart = absPcnt(gpo.regionVst, gpo.regionPst, timing.pcntPerLine);
+  const relEnd = absPcnt(gpo.regionVend, gpo.regionPend, timing.pcntPerLine);
+  if (relStart === relEnd) return [];
+
+  const rawWindows: Array<{ start: number; end: number }> = [];
+  const frames = Math.max(1, frameWindow);
+  for (let frame = 0; frame < frames; frame += 1) {
     const frameStart = frame * frameTotal;
-    const start = frameStart + absPcnt(gpo.regionVst, gpo.regionPst, timing.pcntPerLine);
-    const end = frameStart + absPcnt(gpo.regionVend, gpo.regionPend, timing.pcntPerLine);
-    if (end <= start) continue;
-    windows.push({ start: clamp(start, 0, total), end: clamp(end, 0, total) });
+    if (relStart < relEnd) {
+      const start = clamp(frameStart + relStart, 0, total);
+      const end = clamp(frameStart + relEnd, 0, total);
+      if (end > start) rawWindows.push({ start, end });
+    } else {
+      // Cross-frame wrap-around mask: pass-through is [0, relEnd) U [relStart, frameTotal) in each frame.
+      const headEnd = clamp(frameStart + relEnd, 0, total);
+      if (headEnd > frameStart) rawWindows.push({ start: frameStart, end: headEnd });
+      const tailStart = clamp(frameStart + relStart, 0, total);
+      const tailEnd = clamp(frameStart + frameTotal, 0, total);
+      if (tailEnd > tailStart) rawWindows.push({ start: tailStart, end: tailEnd });
+    }
   }
-  return windows.filter((window) => window.end > window.start);
+
+  // Merge touching intervals across frame boundaries.
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const win of rawWindows) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.end >= win.start) {
+      prev.end = Math.max(prev.end, win.end);
+    } else {
+      merged.push({ ...win });
+    }
+  }
+  return merged;
 }
 
 function applyCombin(type: CombinType, own: Segment[], other: Segment[], total: number): Segment[] {
@@ -412,7 +505,7 @@ function detectFamilies(gpos: GpoConfig[]): SignalFamily[] {
   return [
     make('driver_tp', 'Driver_TP', driverRaw, driverSource),
     make('init_tp', 'Init_TP', byText([/int\s*tp\s*for\s*tcon/i, /init\s*tp(?!.*merge)/i, /int\s*tp(?!.*merge)/i]), byText([/int\s*tp.*merge/i, /init\s*tp.*merge/i])),
-    make('stv', 'STV', byText([/stv/i])),
+    make('stv', 'STV', byText([/stv/i, /\bvst\b/i])),
     make('cpv1', 'CPV1', byText([/(cpv1|cvp1|\bclk\s*1\b)(?!.*merge)/i]), byText([/(cpv1|cvp1|\bclk\s*1\b).*merge/i])),
     make('cpv2', 'CPV2', byText([/(cpv2|cvp2|\bclk\s*2\b)(?!.*merge)/i]), byText([/(cpv2|cvp2|\bclk\s*2\b).*merge/i])),
     make('pol', 'POL', byText([/int\s*pol\b/i, /\bpol\b/i])),
@@ -1225,7 +1318,7 @@ function validateGpos(gpos: GpoConfig[], timing: TimingBase): string[] {
     if (gpo.maskEnabled) {
       const start = absPcnt(gpo.regionVst, gpo.regionPst, timing.pcntPerLine);
       const end = absPcnt(gpo.regionVend, gpo.regionPend, timing.pcntPerLine);
-      if (end <= start) warnings.push(`${gpo.group}: mask gate end <= start，Region_VST/PST 与 Region_VEND/PEND 组合无有效窗口。`);
+      if (end === start) warnings.push(`${gpo.group}: mask gate start == end，Region_VST/PST 与 Region_VEND/PEND 组合无有效窗口。`);
     }
     for (const entry of gpo.entries) {
       warnings.push(...entryValidationErrors(gpo, entry, timing));
