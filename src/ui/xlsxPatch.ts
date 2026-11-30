@@ -21,9 +21,10 @@ export function formatExportTimestamp(now = new Date()): string {
  * Replaces any previous `.patched` or `.patched.<timestamp>` suffix when re-exporting an already patched file.
  */
 export function buildPatchedFileName(originalName: string, ext: string, now = new Date()): string {
-  const stripped = originalName
-    .replace(/\.(xlsx|xlsm|xls)$/i, '')
-    .replace(/\.patched(?:\.\d{8}_\d{6})?$/i, '');
+  let stripped = originalName.replace(/\.(xlsx|xlsm|xls)$/i, '');
+  while (/\.patched(?:\.\d{8}_\d{6})?(?:\s*\(\d+\))?$/i.test(stripped)) {
+    stripped = stripped.replace(/\.patched(?:\.\d{8}_\d{6})?(?:\s*\(\d+\))?$/i, '');
+  }
   const base = stripped || 'workbook';
   const cleanExt = ext.replace(/^\./, '').toLowerCase();
   return `${base}.patched.${formatExportTimestamp(now)}.${cleanExt}`;

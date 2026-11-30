@@ -288,13 +288,14 @@ label { display: grid; gap: 6px; color: var(--muted); font-size: 13.5px; }
 .timelinePane {
   min-height: 0;
   min-width: 0;
-  display: grid;
-  grid-template-rows: 48px auto minmax(0, 1fr) 32px auto;
+  display: flex;
+  flex-direction: column;
   background: var(--bg);
   overflow: hidden;
 }
 
 .scopeStrip {
+  flex: 0 0 48px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -329,6 +330,7 @@ label { display: grid; gap: 6px; color: var(--muted); font-size: 13.5px; }
 
 /* ---------- 1F Frame TP & L1 / L2 Telemetry Bar ---------- */
 .frameStatsBar {
+  flex: 0 0 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -403,6 +405,7 @@ label { display: grid; gap: 6px; color: var(--muted); font-size: 13.5px; }
 }
 
 .canvasStage {
+  flex: 1 1 0;
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -477,6 +480,7 @@ label { display: grid; gap: 6px; color: var(--muted); font-size: 13.5px; }
 
 /* Minimap */
 .minimapWrap {
+  flex: 0 0 32px;
   position: relative;
   min-width: 0;
   height: 32px;
@@ -494,6 +498,7 @@ label { display: grid; gap: 6px; color: var(--muted); font-size: 13.5px; }
 }
 
 .scopeFooter {
+  flex: 0 0 auto;
   border-top: 1px solid var(--line);
   background: #0a1019;
 }

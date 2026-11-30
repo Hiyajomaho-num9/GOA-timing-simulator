@@ -116,4 +116,8 @@ test('buildPatchedFileName appends YYYYMMDD_HHMMSS timestamp and deduplicates pr
     buildPatchedFileName('panel_demo.patched.xlsx', 'xlsx', t2),
     'panel_demo.patched.20261130_140509.xlsx',
   );
+  assert.equal(
+    buildPatchedFileName('panel_demo.patched (1).patched.20261130_134905.xls', 'xls', t2),
+    'panel_demo.patched.20261130_140509.xls',
+  );
 });
