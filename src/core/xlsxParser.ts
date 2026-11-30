@@ -275,14 +275,24 @@ function asLevel(value: number): LogicLevel {
   return value ? 1 : 0;
 }
 
+const SOC_9216_RE = /(?:^|[^0-9])(?:mt)?(?:9216|9219)(?:[^0-9]|$)/i;
+const SOC_9603_RE = /(?:^|[^0-9])(?:mt)?(?:9603|9633|9618|9016)(?:[^0-9]|$)/i;
+
 function detectSocProfile(workbook: XLSX.WorkBook, fileName: string, panelInterface?: string): SocProfile {
-  if (/9603|9633|9618/i.test(fileName)) return 'mt9603';
+  // 1. Explicit chip model in filename takes highest priority
+  if (SOC_9216_RE.test(fileName)) return 'mt9216';
+  if (SOC_9603_RE.test(fileName)) return 'mt9603';
+  // 2. Explicit chip model in Main / Version sheets takes priority over generic interface fallback
   const main = workbook.Sheets.Main;
   const version = workbook.Sheets.Version;
   const mainText = main ? JSON.stringify(XLSX.utils.sheet_to_json(main, { header: 1, raw: false, defval: '' })).toLowerCase() : '';
   const versionText = version ? JSON.stringify(XLSX.utils.sheet_to_json(version, { header: 1, raw: false, defval: '' })).toLowerCase() : '';
-  const combined = `${mainText} ${versionText} ${(panelInterface ?? '').toLowerCase()}`;
-  if (/(?:^|[^0-9])(?:mt)?96(?:03|33|18)(?:[^0-9]|$)|cmpi|cspi|chpi|ceds|tcon[_\s-]*less/.test(combined)) return 'mt9603';
+  const sheetText = `${mainText} ${versionText}`;
+  if (SOC_9216_RE.test(sheetText)) return 'mt9216';
+  if (SOC_9603_RE.test(sheetText)) return 'mt9603';
+  // 3. Fallback: P2P tconless markers default to mt9603
+  const combined = `${sheetText} ${(panelInterface ?? '').toLowerCase()}`;
+  if (/cmpi|cspi|chpi|ceds|tcon[_\s-]*less/.test(combined)) return 'mt9603';
   return 'mt9216';
 }
 

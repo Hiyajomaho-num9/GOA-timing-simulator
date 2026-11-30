@@ -1,6 +1,6 @@
 # GOA Timing Simulator
 
-面向面板点屏与时序调试工程师的 **GOA Timing 波形仿真与寄存器调参工具**，按原厂 Excel 寄存器结构解析与调试 **MT9216 / MT9603 / MT9633** 的 GPIO Timing、MT9603 多协议 P2P `Driver_TP`、外部 Level Shifter 输出及边沿时序测量，并支持将修改直接回写导出为 `.xlsx` / `.xls`。
+面向面板点屏与时序调试工程师的 **GOA Timing 波形仿真与寄存器调参工具**，按原厂 Excel 寄存器结构解析与调试 **MT9216 / MT9219 / MT9603 / MT9633 / MT9016** 的 GPIO Timing、MT9603/9016 多协议 P2P `Driver_TP`、外部 Level Shifter 输出及边沿时序测量，并支持将修改直接回写导出为 `.xlsx` / `.xls`。
 
 - **Windows 免安装正式版（Latest）**：[Releases / Latest](https://github.com/Hiyajomaho-num9/GOA-timing-simulator/releases/latest)
 - **最新开发构建（`main` 自动打包）**：[Releases / nightly](https://github.com/Hiyajomaho-num9/GOA-timing-simulator/releases/tag/nightly)
@@ -99,13 +99,13 @@ npm run dist:win
 
 ### 时间基准
 
-- **MT9216**（`Htotal = PanelHTotal + 1`，`pcntPerLine = Htotal`）：
+- **MT9216 / MT9219**（`Htotal = PanelHTotal + 1`，`pcntPerLine = Htotal`）：
   ```text
   1 pcnt  = 1 / (Htotal × Vtotal × frameRate)
   1 lcnt  = Htotal × 1 pcnt
   1 frame = 1 / frameRate
   ```
-- **MT9603 / MT9633**（半行 PCNT：`pcntPerLine = floor(Htotal / 2)`，`pcntMax = min(floor(PanelMinHTotal / 2 - 1), floor(Htotal / 2 - 9))`）：
+- **MT9603 / MT9633 / MT9016**（半行 PCNT：`pcntPerLine = floor(Htotal / 2)`，`pcntMax = min(floor(PanelMinHTotal / 2 - 1), floor(Htotal / 2 - 9))`）：
   ```text
   1 pcnt  = 1 / (pcntPerLine × Vtotal × frameRate)
   1 lcnt  = pcntPerLine × 1 pcnt

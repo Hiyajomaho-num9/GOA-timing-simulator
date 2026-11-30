@@ -80,6 +80,58 @@ test('parseXlsxBuffer: detectSocProfile picks MT9603 from filename', () => {
   assert.equal(parsed.soc, 'mt9603');
 });
 
+test('parseXlsxBuffer: detectSocProfile routes MT9219 -> mt9216 and MT9016 -> mt9603 (filename & Version sheet)', () => {
+  // Filename routing
+  assert.equal(parseXlsxBuffer(buildWorkbook(), 'MT9219_panel.xlsx', 60).soc, 'mt9216');
+  assert.equal(parseXlsxBuffer(buildWorkbook(), '9219_demo_sample.xlsx', 60).soc, 'mt9216');
+  assert.equal(parseXlsxBuffer(buildWorkbook(), 'MT9016_panel.xlsx', 60).soc, 'mt9603');
+  assert.equal(parseXlsxBuffer(buildWorkbook(), '9016_demo_sample.xlsx', 60).soc, 'mt9603');
+
+  // Version sheet MT9219 takes priority even when Panel Interface is CSPI
+  const wb9219 = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb9219, XLSX.utils.aoa_to_sheet([
+    ['Item', 'Value'],
+    ['Panel Interface', 'CSPI'],
+    ['Project Name', 'MT9219_CSPI_TEST'],
+  ]), 'Version');
+  XLSX.utils.book_append_sheet(wb9219, XLSX.utils.aoa_to_sheet([
+    ['Group', 'Name', 'Field', 'Value'],
+    ['Panel', 'PanelHTotal', '', 2170],
+    ['Panel', 'PanelVTotal', '', 1140],
+  ]), 'Panel');
+  XLSX.utils.book_append_sheet(wb9219, XLSX.utils.aoa_to_sheet([
+    ['Group', 'Name', '', '', '', '', '', '', '', '', 'Value'],
+    ['GPO1_TEST', 'entry0_enable', '', '', '', '', '', '', '', '', 1],
+    ['GPO1_TEST', 'entry0_cmd0_', '', '', '', '', '', '', '', '', 0x8001],
+    ['GPO1_TEST', 'entry0_cmd1_', '', '', '', '', '', '', '', '', 0],
+    ['GPO1_TEST', 'entry0_cmd2_', '', '', '', '', '', '', '', '', 10],
+  ]), 'GPIO');
+  const buf9219 = XLSX.write(wb9219, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  assert.equal(parseXlsxBuffer(buf9219, 'renamed.xlsx', 60, 'auto').soc, 'mt9216');
+
+  // Version sheet MT9016 routes to mt9603 even without P2P interface keywords
+  const wb9016 = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb9016, XLSX.utils.aoa_to_sheet([
+    ['Item', 'Value'],
+    ['Project Name', 'MT9016_DEMO'],
+  ]), 'Version');
+  XLSX.utils.book_append_sheet(wb9016, XLSX.utils.aoa_to_sheet([
+    ['Group', 'Name', 'Field', 'Value'],
+    ['Panel', 'PanelHTotal', '', 4400],
+    ['Panel', 'PanelVTotal', '', 2250],
+  ]), 'Panel');
+  XLSX.utils.book_append_sheet(wb9016, XLSX.utils.aoa_to_sheet([
+    ['Group', 'Name', '', '', '', '', '', '', '', '', 'Value'],
+    ['GPO1_TEST', 'entry0_enable', '', '', '', '', '', '', '', '', 1],
+    ['GPO1_TEST', 'entry0_Trigger_Value', '', '', '', '', '', '', '', '', 1],
+    ['GPO1_TEST', 'entry0_cmd0_', '', '', '', '', '', '', '', '', 0],
+    ['GPO1_TEST', 'entry0_cmd1_', '', '', '', '', '', '', '', '', 0],
+    ['GPO1_TEST', 'entry0_cmd2_', '', '', '', '', '', '', '', '', 100],
+  ]), 'GPIO');
+  const buf9016 = XLSX.write(wb9016, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  assert.equal(parseXlsxBuffer(buf9016, 'renamed.xlsx', 60, 'auto').soc, 'mt9603');
+});
+
 test('parseXlsxBuffer: skips Attribute=ignore rows and mismatched Interface rows', () => {
   const wb = XLSX.utils.book_new();
   const version = XLSX.utils.aoa_to_sheet([

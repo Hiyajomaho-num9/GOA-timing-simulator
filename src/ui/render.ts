@@ -303,8 +303,8 @@ function appShellHtml(): string {
           <span id="fileBadge" class="fileBadge">未加载文件</span>
           <select id="socProfile" class="socSelect" aria-label="SoC Profile">
             <option value="auto">Auto</option>
-            <option value="mt9216">MT9216</option>
-            <option value="mt9603">MT9603</option>
+            <option value="mt9216">MT9216 / 9219</option>
+            <option value="mt9603">MT9603 / 9016</option>
           </select>
         </div>
         <div class="topCenter">
