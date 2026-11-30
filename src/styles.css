@@ -289,7 +289,7 @@ label { display: grid; gap: 6px; color: var(--muted); font-size: 13.5px; }
   min-height: 0;
   min-width: 0;
   display: grid;
-  grid-template-rows: 48px minmax(0, 1fr) 32px auto;
+  grid-template-rows: 48px auto minmax(0, 1fr) 32px auto;
   background: var(--bg);
   overflow: hidden;
 }
@@ -325,6 +325,81 @@ label { display: grid; gap: 6px; color: var(--muted); font-size: 13.5px; }
   padding: 6px 10px;
   font: 13.5px var(--mono);
   background: #070e17;
+}
+
+/* ---------- 1F Frame TP & L1 / L2 Telemetry Bar ---------- */
+.frameStatsBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, #0e1824, #0a121b);
+}
+.fStatGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.fStatChip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: #0b1420;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.25;
+}
+.fStatChip.accent {
+  border-color: rgba(108, 199, 230, 0.42);
+  background: rgba(108, 199, 230, 0.08);
+}
+.fStatChip.accent:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: rgba(108, 199, 230, 0.17);
+}
+.fStatChip.static {
+  cursor: default;
+}
+.fStatKey {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.fStatVal {
+  font: 800 14px var(--mono);
+  color: #f6d575;
+}
+.fStatChip.accent .fStatVal {
+  color: #8ee2ff;
+}
+.fStatSub {
+  font: 12px var(--mono);
+  color: var(--muted);
+}
+.fStatRstPick {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.fStatRstPick select {
+  width: auto;
+  min-width: 155px;
+  max-width: 240px;
+  padding: 4px 8px;
+  font: 12.5px var(--mono);
+  background: #08101a;
 }
 
 .canvasStage {

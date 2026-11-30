@@ -1,5 +1,10 @@
 import { cloneModel } from '../core/clone';
 import { applyEntryChanges, type EntryChanges } from '../core/entryEdits';
+import {
+  computeFrameTpRstMetrics,
+  resolveFrameRstSignal,
+  type FrameTpRstMetrics,
+} from '../core/frameMetrics';
 import { applyGpoChange } from '../core/gpoEdits';
 import { addMeasurement, parseTargetSeconds, resolveMeasurement } from '../core/measurements';
 import {
@@ -138,6 +143,7 @@ export type AppState = {
   extraSignalIds: string[];
   hiddenSignalIds: Set<string>;
   customSignalOrder: string[];
+  frameRstSignalId?: string;
   manualEkInputKeys: Set<EkInputKey>;
   manualImlInputKeys: Set<ImlInputKey>;
   manualEk52InputKeys: Set<Ek52InputKey>;
@@ -352,6 +358,7 @@ export class AppStore {
     this.state.extraSignalIds = [];
     this.state.hiddenSignalIds.clear();
     this.state.customSignalOrder = [];
+    this.state.frameRstSignalId = undefined;
     this.state.scrollY = 0;
     this.state.undoStack = [];
     this.state.redoStack = [];
@@ -879,6 +886,21 @@ export class AppStore {
   resetChannelOrder(): void {
     this.state.customSignalOrder = [];
     this.emit('canvas', 'toolbar');
+  }
+
+  setFrameRstSignal(signalId: string | undefined): void {
+    const next = signalId || undefined;
+    if (this.state.frameRstSignalId === next) return;
+    this.state.frameRstSignalId = next;
+    this.emit('canvas', 'toolbar');
+  }
+
+  frameTpRstMetrics(): FrameTpRstMetrics | undefined {
+    const sim = this.state.project.simulation;
+    if (!sim || !this.state.project.timing) return undefined;
+    return computeFrameTpRstMetrics(sim.signals, sim.gpoSignals, this.state.project.timing, {
+      rstSignalId: this.state.frameRstSignalId,
+    });
   }
 
   // ---------- Signal Queries & Edge Mapping ----------
@@ -1419,25 +1441,29 @@ export class AppStore {
 
   private visibleFrameSignals(c: ReturnType<AppStore['createSignalCollector']>): SignalTrace[] {
     const ls = this.state.project.levelShifter;
+    const sim = this.state.project.simulation;
+    const resolvedRst = sim
+      ? resolveFrameRstSignal(sim.signals, sim.gpoSignals, this.state.frameRstSignalId).signal?.id
+      : undefined;
     if (ls.model === 'single-iml7272b') {
-      c.pushAll(['ls:stv1', 'ls:stv2', 'ls:lc1', 'ls:lc2']);
+      c.pushAll(['driver_tp:merge', 'ls:stv1', 'ls:stv2', 'ls:lc1', 'ls:lc2']);
       c.pushCks();
-      c.push('pol:merge');
+      c.pushAll([resolvedRst, 'pol:merge']);
       return c.finish(c.ordered.filter((s) => isClockOutput(s.id)));
     }
     if (ls.model === 'single-ek86752b') {
-      c.pushAll(['ls:stv1', 'ls:stv2', 'ls:resetout', 'ls:lc1', 'ls:lc2']);
+      c.pushAll(['driver_tp:merge', 'ls:stv1', 'ls:stv2', 'ls:resetout', 'ls:lc1', 'ls:lc2']);
       c.pushCks();
-      c.push('pol:merge');
+      c.pushAll([resolvedRst, 'pol:merge']);
       return c.finish(c.ordered.filter((s) => isClockOutput(s.id)));
     }
     if (ls.model === 'none') {
-      c.pushAll(['stv:merge', 'cpv1:merge', 'cpv2:merge', 'lc:merge', 'pol:merge']);
+      c.pushAll(['driver_tp:merge', 'stv:merge', 'cpv1:merge', 'cpv2:merge', 'lc:merge', resolvedRst, 'pol:merge']);
       return c.finish();
     }
-    c.push('stv:merge');
+    c.pushAll(['driver_tp:merge', 'stv:merge']);
     c.pushCks();
-    c.push('pol:merge');
+    c.pushAll([resolvedRst, 'pol:merge']);
     return c.finish(c.ordered.filter((s) => isClockOutput(s.id)));
   }
 }

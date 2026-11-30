@@ -1,4 +1,5 @@
 import type { Edge, SignalTrace, TimingBase } from '../core/types';
+import { countFramePulses } from '../core/frameMetrics';
 import { formatCount4, formatDuration, formatPcnt } from '../core/time';
 
 export type WaveformView = {
@@ -163,7 +164,7 @@ export function drawWaveform(
   for (let i = 0; i < signals.length; i += 1) {
     const rowY = layout.top + i * layout.rowH - layout.scrollY;
     if (rowY + layout.rowH < layout.top - 4 || rowY > height + 4) continue;
-    drawSignalRow(ctx, signals[i], i, rowY, layout, view, options, hitRows, hitEdges);
+    drawSignalRow(ctx, signals[i], i, rowY, layout, view, timing, options, hitRows, hitEdges);
   }
 
   // Delta measurement shaded band + A/B vertical guide lines inside plot clip
@@ -445,6 +446,7 @@ function drawSignalRow(
   y: number,
   layout: WaveformLayout,
   view: WaveformView,
+  timing: TimingBase,
   options: WaveformDrawOptions,
   hitRows: WaveformHitRow[],
   hitEdges: WaveformHitMap['edges'],
@@ -498,8 +500,9 @@ function drawSignalRow(
   ctx.font = `${isHighlighted ? '700 ' : ''}${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
   ctx.fillStyle = isHighlighted ? '#f4f8fc' : '#d8e4f2';
   const maxLabelW = layout.left - 48;
+  const framePcnt = timing.pcntPerLine * timing.vtotal;
   const rawLabel = options.showPulseCount
-    ? `${signal.name} · +${countPositivePulses(signal)}${signal.summary ? ` ${signal.summary}` : ''}`
+    ? `${signal.name} · +${countPositivePulses(signal, framePcnt)}${signal.summary ? ` ${signal.summary}` : ''}`
     : signal.name;
   ctx.fillText(truncateText(ctx, rawLabel, maxLabelW), 20, centerY + Math.round(fontSize * 0.36));
 
@@ -821,8 +824,8 @@ export function drawMinimap(
   return { width, height, thumbLeft, thumbRight, totalPcnt };
 }
 
-function countPositivePulses(signal: SignalTrace): number {
-  return signal.segments.filter((segment) => segment.level === 1).length;
+function countPositivePulses(signal: SignalTrace, framePcnt?: number): number {
+  return countFramePulses(signal, framePcnt);
 }
 
 function drawEmpty(ctx: CanvasRenderingContext2D, width: number, height: number, message: string): void {

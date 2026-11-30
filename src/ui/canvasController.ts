@@ -7,7 +7,7 @@ import { parseTargetSeconds } from '../core/measurements';
 import { formatCount4, formatDuration, formatPcnt } from '../core/time';
 import type { Edge, SignalTrace } from '../core/types';
 import type { AppStore, DraggableEdgeTarget } from '../state/store';
-import { edgeLabel, htmlText } from './domUtils';
+import { edgeLabel, htmlAttr, htmlText } from './domUtils';
 import {
   drawMinimap,
   drawWaveform,
@@ -37,6 +37,7 @@ export type CanvasController = {
 export function mountCanvasController(root: HTMLElement, store: AppStore): CanvasController {
   const canvas = root.querySelector<HTMLCanvasElement>('#waveCanvas')!;
   const minimapCanvas = root.querySelector<HTMLCanvasElement>('#minimapCanvas')!;
+  const frameStatsBar = root.querySelector<HTMLElement>('#frameStatsBar')!;
   const quickDeltaBar = root.querySelector<HTMLElement>('#quickDeltaBar')!;
   const cursorStrip = root.querySelector<HTMLElement>('#edgeCursor')!;
 
@@ -81,6 +82,8 @@ export function mountCanvasController(root: HTMLElement, store: AppStore): Canva
   }
 
   function draw(): void {
+    // Update 1F stats bar BEFORE measuring canvas rect so layout height is exact on the very first frame.
+    renderFrameStatsBar();
     const pixelWidth = Math.max(1, Math.floor(canvas.getBoundingClientRect().width || 1));
     if (store.state.viewMode === 'frame120') {
       store.requestFrame120Signals(pixelWidth);
@@ -171,6 +174,160 @@ export function mountCanvasController(root: HTMLElement, store: AppStore): Canva
       ? '微调模式 (E)：拖动边沿直接改寄存器 · 点击边沿后 ←→ (±1p) / Shift+←→ (±10p) 微调 · Ctrl+Z 撤销'
       : '浏览/测量模式 (V)：左键拖平移 · 点击波形放 A/B 游标直接浮出 ΔT 修正条 · Shift+拖框选放大 · 滚轮缩放';
     cursorStrip.className = 'cursorStrip';
+  }
+
+  // ---------- 1F Frame TP & STV↓ → RST↑/↓ (L1 / L2) Telemetry Bar ----------
+  frameStatsBar.innerHTML = `
+    <div class="fStatGroup">
+      <button type="button" id="fStatTpBtn" class="fStatChip" title="点击高亮 Driver_TP 信号">
+        <span class="fStatKey">1F TP</span>
+        <strong id="fStatTpVal" class="fStatVal">—</strong>
+        <span id="fStatTpSub" class="fStatSub"></span>
+      </button>
+      <button type="button" id="fStatL1Btn" class="fStatChip accent" title="STV 下降沿到 RST 上升沿的 TP 脉冲数（点击跳转到 RST↑）">
+        <span class="fStatKey">L1 (STV↓→RST↑)</span>
+        <strong id="fStatL1Val" class="fStatVal">—</strong>
+        <span id="fStatL1Sub" class="fStatSub"></span>
+      </button>
+      <button type="button" id="fStatL2Btn" class="fStatChip accent" title="STV 下降沿到 RST 下降沿的 TP 脉冲数（点击跳转到 RST↓）">
+        <span class="fStatKey">L2 (STV↓→RST↓)</span>
+        <strong id="fStatL2Val" class="fStatVal">—</strong>
+        <span id="fStatL2Sub" class="fStatSub"></span>
+      </button>
+      <span id="fStatRstW" class="fStatChip static" title="RST 脉宽跨越的 TP 脉冲数 (L2 - L1)">
+        <span class="fStatKey">RST 宽</span>
+        <strong id="fStatRstWVal" class="fStatVal">—</strong>
+        <span id="fStatRstWSub" class="fStatSub"></span>
+      </span>
+    </div>
+    <label class="fStatRstPick" title="选择用于计算 L1 / L2 的 RST / BLNK 信号">
+      <span>RST 源</span>
+      <select id="fStatRstSelect"></select>
+    </label>`;
+
+  const fStatTpBtn = frameStatsBar.querySelector<HTMLButtonElement>('#fStatTpBtn')!;
+  const fStatTpVal = frameStatsBar.querySelector<HTMLElement>('#fStatTpVal')!;
+  const fStatTpSub = frameStatsBar.querySelector<HTMLElement>('#fStatTpSub')!;
+  const fStatL1Btn = frameStatsBar.querySelector<HTMLButtonElement>('#fStatL1Btn')!;
+  const fStatL1Val = frameStatsBar.querySelector<HTMLElement>('#fStatL1Val')!;
+  const fStatL1Sub = frameStatsBar.querySelector<HTMLElement>('#fStatL1Sub')!;
+  const fStatL2Btn = frameStatsBar.querySelector<HTMLButtonElement>('#fStatL2Btn')!;
+  const fStatL2Val = frameStatsBar.querySelector<HTMLElement>('#fStatL2Val')!;
+  const fStatL2Sub = frameStatsBar.querySelector<HTMLElement>('#fStatL2Sub')!;
+  const fStatRstWVal = frameStatsBar.querySelector<HTMLElement>('#fStatRstWVal')!;
+  const fStatRstWSub = frameStatsBar.querySelector<HTMLElement>('#fStatRstWSub')!;
+  const fStatRstSelect = frameStatsBar.querySelector<HTMLSelectElement>('#fStatRstSelect')!;
+
+  let lastFrameRstOptionsSig = '';
+  let cachedMetrics: ReturnType<AppStore['frameTpRstMetrics']> | undefined;
+
+  function jumpToPcntZoomed(at: number | undefined, signalId?: string): void {
+    const t = store.state.project.timing;
+    if (at === undefined || !t) return;
+    if (signalId) store.state.highlightedSignalId = signalId;
+    const half = Math.max(t.pcntPerLine * 3, Math.round(t.pcntPerLine * 5));
+    store.setView(at - half, at + half);
+    store.emit('canvas');
+  }
+
+  fStatTpBtn.addEventListener('click', () => {
+    if (!cachedMetrics?.tpSignalId) return;
+    store.state.highlightedSignalId =
+      store.state.highlightedSignalId === cachedMetrics.tpSignalId ? undefined : cachedMetrics.tpSignalId;
+    store.emit('canvas');
+  });
+  fStatL1Btn.addEventListener('click', () => jumpToPcntZoomed(cachedMetrics?.rstRiseAt, cachedMetrics?.rstSignalId));
+  fStatL2Btn.addEventListener('click', () => jumpToPcntZoomed(cachedMetrics?.rstFallAt, cachedMetrics?.rstSignalId));
+  fStatRstSelect.addEventListener('change', () => {
+    store.setFrameRstSignal(fStatRstSelect.value || undefined);
+  });
+
+  function renderFrameStatsBar(): void {
+    const t = store.state.project.timing;
+    if (store.state.viewMode !== 'frame1' || !t) {
+      frameStatsBar.hidden = true;
+      cachedMetrics = undefined;
+      return;
+    }
+    const m = store.frameTpRstMetrics();
+    cachedMetrics = m;
+    if (!m) {
+      frameStatsBar.hidden = true;
+      return;
+    }
+    frameStatsBar.hidden = false;
+
+    // Populate RST source options only when available signals change (keeps <select> focus rock-solid)
+    const sim = store.state.project.simulation;
+    const allCands = [
+      ...(sim?.signals ?? []).filter((s) => s.id === 'ls:resetout' || s.id === 'rst:manual'),
+      ...(sim?.gpoSignals ?? []).filter((s) => s.edges.length > 0),
+    ];
+    const seenIds = new Set<string>();
+    const uniqueCands = allCands.filter((s) => {
+      if (seenIds.has(s.id)) return false;
+      seenIds.add(s.id);
+      return true;
+    });
+    const autoLabel = m.rstAutoDetected && m.rstSignalName ? `自动 (${m.rstSignalName})` : '自动识别';
+    const optSig = `${autoLabel}|${uniqueCands.map((s) => `${s.id}:${s.name}`).join(',')}`;
+    if (optSig !== lastFrameRstOptionsSig) {
+      lastFrameRstOptionsSig = optSig;
+      fStatRstSelect.innerHTML =
+        `<option value="">${htmlText(autoLabel)}</option>` +
+        uniqueCands
+          .map((s) => `<option value="${htmlAttr(s.id)}">${htmlText(s.name)}</option>`)
+          .join('');
+    }
+    const desiredVal = store.state.frameRstSignalId ?? '';
+    if (fStatRstSelect.value !== desiredVal) fStatRstSelect.value = desiredVal;
+
+    // 1. TP total
+    fStatTpVal.textContent = m.tpCount > 0 ? `${m.tpCount}` : '0';
+    fStatTpSub.textContent = m.tpPulsesPerLine !== undefined ? `${m.tpPulsesPerLine}/L` : '';
+    fStatTpBtn.title = m.tpSignalName
+      ? `${m.tpSignalName} 单帧共 ${m.tpCount} 个 TP 脉冲（Vtotal=${t.vtotal}）`
+      : '未检测到 Driver_TP 信号';
+
+    // 2. L1 (STV↓ → RST↑)
+    if (m.l1 !== undefined) {
+      fStatL1Val.textContent = `${m.l1} TP`;
+      fStatL1Sub.textContent = m.rstRiseAt !== undefined ? formatPcnt(m.rstRiseAt, t.pcntPerLine) : '';
+      const riseHint = m.l1ByRise !== undefined && m.l1ByRise !== m.l1 ? `（TP上升沿口径: ${m.l1ByRise}）` : '';
+      fStatL1Btn.title = `STV↓ ${m.stvFallAt !== undefined ? formatPcnt(m.stvFallAt, t.pcntPerLine) : '-'} → RST↑ ${m.rstRiseAt !== undefined ? formatPcnt(m.rstRiseAt, t.pcntPerLine) : '-'} · ${formatDuration(m.l1Seconds)} ${riseHint}（点击跳转查看 RST↑）`;
+      fStatL1Btn.disabled = false;
+    } else {
+      fStatL1Val.textContent = '—';
+      fStatL1Sub.textContent = !m.rstSignalId ? '未选RST' : m.stvFallAt === undefined ? '无STV↓' : '无RST↑';
+      fStatL1Btn.title = '需同时具备 STV 下降沿、RST 上升沿与 TP 信号才能计算 L1';
+      fStatL1Btn.disabled = true;
+    }
+
+    // 3. L2 (STV↓ → RST↓)
+    if (m.l2 !== undefined) {
+      fStatL2Val.textContent = `${m.l2} TP`;
+      fStatL2Sub.textContent = m.rstFallAt !== undefined ? formatPcnt(m.rstFallAt, t.pcntPerLine) : '';
+      const riseHint = m.l2ByRise !== undefined && m.l2ByRise !== m.l2 ? `（TP上升沿口径: ${m.l2ByRise}）` : '';
+      fStatL2Btn.title = `STV↓ ${m.stvFallAt !== undefined ? formatPcnt(m.stvFallAt, t.pcntPerLine) : '-'} → RST↓ ${m.rstFallAt !== undefined ? formatPcnt(m.rstFallAt, t.pcntPerLine) : '-'} · ${formatDuration(m.l2Seconds)} ${riseHint}（点击跳转查看 RST↓）`;
+      fStatL2Btn.disabled = false;
+    } else {
+      fStatL2Val.textContent = '—';
+      fStatL2Sub.textContent = !m.rstSignalId ? '未选RST' : m.stvFallAt === undefined ? '无STV↓' : '无RST↓';
+      fStatL2Btn.title = '需同时具备 STV 下降沿、RST 下降沿与 TP 信号才能计算 L2';
+      fStatL2Btn.disabled = true;
+    }
+
+    // 4. RST pulse width (L2 - L1)
+    if (m.rstWidthTp !== undefined) {
+      fStatRstWVal.textContent = `${m.rstWidthTp} TP`;
+      fStatRstWSub.textContent = formatDuration(m.rstWidthSeconds);
+    } else if (m.rstWidthSeconds !== undefined) {
+      fStatRstWVal.textContent = formatDuration(m.rstWidthSeconds);
+      fStatRstWSub.textContent = '';
+    } else {
+      fStatRstWVal.textContent = '—';
+      fStatRstWSub.textContent = '';
+    }
   }
 
   // Mount #quickDeltaBar DOM once so #quickTargetInput NEVER loses focus or becomes stale.

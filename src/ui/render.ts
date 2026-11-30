@@ -347,6 +347,8 @@ function appShellHtml(): string {
             </div>
           </div>
 
+          <div id="frameStatsBar" class="frameStatsBar" hidden></div>
+
           <div class="canvasStage">
             <canvas id="waveCanvas"></canvas>
             <div id="quickDeltaBar" class="quickDeltaBar" hidden></div>
