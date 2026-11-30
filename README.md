@@ -5,6 +5,8 @@
 - **Windows 免安装正式版（Latest）**：[Releases / Latest](https://github.com/Hiyajomaho-num9/GOA-timing-simulator/releases/latest)
 - **最新开发构建（`main` 自动打包）**：[Releases / nightly](https://github.com/Hiyajomaho-num9/GOA-timing-simulator/releases/tag/nightly)
 
+![GOA Timing Simulator 界面预览](docs/assets/goa-timing-simulator-preview.png)
+
 ---
 
 ## 核心特性
