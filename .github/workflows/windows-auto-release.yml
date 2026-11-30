@@ -1,0 +1,131 @@
+name: Windows main auto-build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    concurrency:
+      group: windows-main-build
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Typecheck, test, and build
+        run: npm run check
+      - name: Check dependency advisories
+        run: npm audit --audit-level=high
+      - name: Download pinned desktop runtimes
+        run: npx neu update
+      - name: Build embedded Windows executable
+        run: npm run dist:win
+      - name: Validate and collect Windows artifact
+        run: node scripts/prepare-windows-artifact.mjs
+      - name: Upload Windows EXE
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          path: release/*.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload checksums and build metadata
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: windows-x64-main-metadata
+          path: |
+            release/*.sha256
+            release/build-info.json
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-nightly:
+    name: Update Nightly GitHub Release
+    needs: windows-x64
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: windows-main-nightly-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 10
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '22'
+      - name: Download validated Windows artifacts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: release
+          merge-multiple: true
+      - name: Prepare nightly assets and release notes
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { execFileSync } = require('node:child_process');
+
+          const releaseDir = path.resolve('release');
+          const meta = JSON.parse(fs.readFileSync(path.join(releaseDir, 'build-info.json'), 'utf8'));
+          const nightlyExe = 'GOA-Timing-Simulator-nightly-win-x64.exe';
+          fs.copyFileSync(path.join(releaseDir, meta.filename), path.join(releaseDir, nightlyExe));
+          fs.writeFileSync(path.join(releaseDir, nightlyExe + '.sha256'), `${meta.sha256}  ${nightlyExe}\n`);
+
+          const shortSha = String(meta.commit).slice(0, 7);
+          const recentLog = execFileSync(
+            'git',
+            ['log', '-n', '5', '--pretty=format:- `%h` %s (%ad)', '--date=short'],
+            { encoding: 'utf8' }
+          ).trim();
+
+          const notes = [
+            `Automated Windows x64 build from \`main\` (\`${shortSha}\`).`,
+            '',
+            `- **Version**: \`${meta.version}\``,
+            `- **Commit**: \`${meta.commit}\``,
+            `- **Built At**: \`${meta.builtAt}\``,
+            `- **SHA-256** (\`${nightlyExe}\`): \`${meta.sha256}\``,
+            '',
+            '### Recent commits',
+            recentLog,
+            '',
+          ].join('\n');
+          fs.writeFileSync(path.join(releaseDir, 'nightly-notes.md'), notes);
+          NODE
+      - name: Publish or update rolling nightly release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          NIGHTLY_EXE="release/GOA-Timing-Simulator-nightly-win-x64.exe"
+          NIGHTLY_SHA="release/GOA-Timing-Simulator-nightly-win-x64.exe.sha256"
+          META="release/build-info.json"
+          NOTES="release/nightly-notes.md"
+          TITLE="Nightly Build (main @ ${SHORT_SHA})"
+
+          if gh release view nightly >/dev/null 2>&1; then
+            gh api "repos/${GH_REPO}/git/refs/tags/nightly" -X PATCH -f sha="${GITHUB_SHA}" -F force=true
+            gh release upload nightly "${NIGHTLY_EXE}" "${NIGHTLY_SHA}" "${META}" --clobber
+            gh release edit nightly --title "${TITLE}" --notes-file "${NOTES}" --prerelease --latest=false
+          else
+            gh release create nightly "${NIGHTLY_EXE}" "${NIGHTLY_SHA}" "${META}" \
+              --target "${GITHUB_SHA}" \
+              --prerelease \
+              --latest=false \
+              --title "${TITLE}" \
+              --notes-file "${NOTES}"
+          fi
