@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #080c11;
   --surface: #0d141d;
   --surface-2: #121c28;
@@ -163,19 +164,28 @@ label { display: grid; gap: 6px; color: var(--muted); font-size: 13.5px; }
 .btnGroup button:first-child, .segmented button:first-child { border-radius: 7px 0 0 7px; margin-left: 0; }
 .btnGroup button:last-child, .segmented button:last-child { border-radius: 0 7px 7px 0; }
 
-/* ---------- Popovers (+25%) ---------- */
-.popoverAnchor { position: relative; }
+/* ---------- Popovers (+25%, top-level fixed portal) ---------- */
+.popoverHost {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 65;
+}
 .popoverCard {
-  position: absolute;
-  top: calc(100% + 7px);
-  right: 0;
+  position: fixed;
+  top: 0;
+  left: 0;
   min-width: 280px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
   background: #101925;
   border: 1px solid var(--line-strong);
   border-radius: 11px;
   padding: 13px;
   box-shadow: var(--shadow);
-  z-index: 50;
+  pointer-events: auto;
+  z-index: 66;
 }
 .menuCard { display: grid; gap: 7px; min-width: 265px; }
 .menuCard button, .menuFileItem {
@@ -287,12 +297,19 @@ label { display: grid; gap: 6px; color: var(--muted); font-size: 13.5px; }
 .scopeStrip {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 12px;
+  gap: 8px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--line);
   background: #0c131d;
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
+.scopeStrip::-webkit-scrollbar { height: 5px; }
+.scopeStrip::-webkit-scrollbar-track { background: transparent; }
+.scopeStrip::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 3px; }
+.scopeStrip > * { flex-shrink: 0; }
 .scopeRight {
   margin-left: auto;
   display: flex;
@@ -301,7 +318,10 @@ label { display: grid; gap: 6px; color: var(--muted); font-size: 13.5px; }
 }
 .scopeRight button { font-size: 14px; padding: 6px 11px; }
 .jumpInput {
-  width: 215px;
+  flex: 1 1 120px;
+  min-width: 96px;
+  max-width: 215px;
+  width: auto;
   padding: 6px 10px;
   font: 13.5px var(--mono);
   background: #070e17;

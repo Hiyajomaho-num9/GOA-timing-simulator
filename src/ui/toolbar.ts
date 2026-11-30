@@ -27,12 +27,49 @@ export function mountToolbar(root: HTMLElement, store: AppStore): ToolbarControl
   const densityBtn = root.querySelector<HTMLButtonElement>('#densityBtn')!;
   const jumpInput = root.querySelector<HTMLInputElement>('#jumpInput')!;
 
-  const popovers = [timebasePopover, fileMenuPopover, channelsPopover];
+  const scopeStrip = root.querySelector<HTMLElement>('.scopeStrip');
+  const popoverBindings: Array<{ pop: HTMLElement; trigger: HTMLElement; align: 'right' | 'center' }> = [
+    { pop: timebasePopover, trigger: timebaseChip, align: 'center' },
+    { pop: fileMenuPopover, trigger: fileMenuBtn, align: 'right' },
+    { pop: channelsPopover, trigger: channelsBtn, align: 'right' },
+  ];
+  const popovers = popoverBindings.map((b) => b.pop);
+
+  function positionPopover(pop: HTMLElement): void {
+    const binding = popoverBindings.find((b) => b.pop === pop);
+    if (!binding || pop.hidden) return;
+    const rect = binding.trigger.getBoundingClientRect();
+    const margin = 12;
+    const gap = 7;
+    // Measure actual dimensions once visible
+    const popRect = pop.getBoundingClientRect();
+    const popW = Math.min(popRect.width || 320, window.innerWidth - margin * 2);
+    let left = binding.align === 'center'
+      ? rect.left + rect.width / 2 - popW / 2
+      : rect.right - popW;
+    left = Math.max(margin, Math.min(window.innerWidth - popW - margin, left));
+    const top = Math.max(margin, Math.min(window.innerHeight - 160, rect.bottom + gap));
+    const maxHeight = Math.max(160, window.innerHeight - top - margin);
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+    pop.style.maxHeight = `${Math.round(maxHeight)}px`;
+  }
+
+  function syncPopoverTriggerStates(): void {
+    for (const { pop, trigger } of popoverBindings) {
+      const open = !pop.hidden;
+      trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (trigger === channelsBtn || trigger === fileMenuBtn) {
+        trigger.classList.toggle('active', open);
+      }
+    }
+  }
 
   function closePopovers(except?: HTMLElement): void {
     for (const p of popovers) {
       if (p !== except) p.hidden = true;
     }
+    syncPopoverTriggerStates();
   }
 
   function togglePopover(pop: HTMLElement): void {
@@ -42,7 +79,17 @@ export function mountToolbar(root: HTMLElement, store: AppStore): ToolbarControl
     if (willOpen && pop === channelsPopover) renderChannelsPopover();
     if (willOpen && pop === timebasePopover) syncTimebaseInputs();
     if (willOpen && pop === fileMenuPopover) syncFileMenuState();
+    if (willOpen) positionPopover(pop);
+    syncPopoverTriggerStates();
   }
+
+  function repositionOpenPopovers(): void {
+    for (const p of popovers) {
+      if (!p.hidden) positionPopover(p);
+    }
+  }
+  window.addEventListener('resize', repositionOpenPopovers);
+  scopeStrip?.addEventListener('scroll', repositionOpenPopovers, { passive: true });
 
   // ---------- File Import ----------
   async function importFile(file: File): Promise<void> {
@@ -103,7 +150,8 @@ export function mountToolbar(root: HTMLElement, store: AppStore): ToolbarControl
   channelsBtn.addEventListener('click', (e) => { e.stopPropagation(); togglePopover(channelsPopover); });
   document.addEventListener('click', (ev) => {
     const target = ev.target as Node;
-    if (popovers.some((p) => !p.hidden && p.contains(target))) return;
+    const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
+    if (popovers.some((p) => !p.hidden && (p.contains(target) || path.includes(p)))) return;
     closePopovers();
   });
 
@@ -306,6 +354,7 @@ export function mountToolbar(root: HTMLElement, store: AppStore): ToolbarControl
         store.notify('warn', '请先选择参考波形与边沿');
       }
     });
+    if (!channelsPopover.hidden) positionPopover(channelsPopover);
   }
 
   function syncTimebaseInputs(): void {

@@ -160,6 +160,7 @@ export function mountApp(root: HTMLElement): void {
   splitter.addEventListener('mousedown', (ev) => {
     if (store.state.dockCollapsed) return;
     ev.preventDefault();
+    toolbar.closePopovers();
     splitDrag = true;
     splitter.classList.add('dragging');
   });
@@ -307,18 +308,7 @@ function appShellHtml(): string {
           </select>
         </div>
         <div class="topCenter">
-          <div class="popoverAnchor">
-            <button id="timebaseChip" type="button" class="timebaseChip" disabled>时基未就绪</button>
-            <div id="timebasePopover" class="popoverCard" hidden>
-              <div class="popTitle"><span>时基覆盖（不影响原表导出）</span></div>
-              <div class="popGrid">
-                <label>Htotal <input id="htotalInput" type="number" min="1" step="1" /></label>
-                <label>Vtotal <input id="vtotalInput" type="number" min="1" step="1" /></label>
-                <label>FPS <input id="frameRate" type="number" min="1" step="0.01" value="60" /></label>
-              </div>
-              <div class="popFoot"><button id="applyTimebaseBtn" type="button" class="primaryBtn">应用时基</button></div>
-            </div>
-          </div>
+          <button id="timebaseChip" type="button" class="timebaseChip" disabled>时基未就绪</button>
         </div>
         <div class="topRight">
           <div class="btnGroup">
@@ -326,19 +316,7 @@ function appShellHtml(): string {
             <button id="redoBtn" type="button" disabled title="重做 (Ctrl+Y)">↷ 重做</button>
           </div>
           <button id="patchBadgeBtn" type="button" class="patchBadgeBtn">修改 (0)</button>
-          <div class="popoverAnchor">
-            <button id="fileMenuBtn" type="button">导出 / 工具 ▾</button>
-            <div id="fileMenuPopover" class="popoverCard menuCard" hidden>
-              <button id="menuExportXlsx" type="button" disabled>导出 Patched .xlsx</button>
-              <button id="menuExportXls" type="button" disabled>导出 Patched .xls (BIFF8)</button>
-              <div class="menuDivider"></div>
-              <label class="menuFileItem">导入 LS BIN<input id="lsBinInput" type="file" accept=".bin,.json" /></label>
-              <button id="menuExportLsBin" type="button">导出 LS BIN</button>
-              <div class="menuDivider"></div>
-              <button id="menuStoreMem" type="button">存入 Compare Memory 快照</button>
-              <label class="menuCheckItem"><input id="menuCompareToggle" type="checkbox" disabled /> 显示 Memory 差异 <small id="menuMemMeta">未存快照</small></label>
-            </div>
-          </div>
+          <button id="fileMenuBtn" type="button">导出 / 工具 ▾</button>
         </div>
       </header>
 
@@ -365,10 +343,7 @@ function appShellHtml(): string {
             <div class="scopeRight">
               <button id="snapBtn" type="button" class="active" title="边沿吸附开关 (S)">吸附:开</button>
               <button id="densityBtn" type="button" class="active" title="切换波形行高（自适应按窗口高度等比填充，通道过多自动启用滚动）">行高:自适应</button>
-              <div class="popoverAnchor">
-                <button id="channelsBtn" type="button">通道</button>
-                <div id="channelsPopover" class="popoverCard channelsCard" hidden></div>
-              </div>
+              <button id="channelsBtn" type="button">通道</button>
             </div>
           </div>
 
@@ -397,6 +372,28 @@ function appShellHtml(): string {
           <div id="tabPanel" class="tabPanel"></div>
         </aside>
       </main>
+    </div>
+    <div id="popoverHost" class="popoverHost">
+      <div id="timebasePopover" class="popoverCard" hidden>
+        <div class="popTitle"><span>时基覆盖（不影响原表导出）</span></div>
+        <div class="popGrid">
+          <label>Htotal <input id="htotalInput" type="number" min="1" step="1" /></label>
+          <label>Vtotal <input id="vtotalInput" type="number" min="1" step="1" /></label>
+          <label>FPS <input id="frameRate" type="number" min="1" step="0.01" value="60" /></label>
+        </div>
+        <div class="popFoot"><button id="applyTimebaseBtn" type="button" class="primaryBtn">应用时基</button></div>
+      </div>
+      <div id="fileMenuPopover" class="popoverCard menuCard" hidden>
+        <button id="menuExportXlsx" type="button" disabled>导出 Patched .xlsx</button>
+        <button id="menuExportXls" type="button" disabled>导出 Patched .xls (BIFF8)</button>
+        <div class="menuDivider"></div>
+        <label class="menuFileItem">导入 LS BIN<input id="lsBinInput" type="file" accept=".bin,.json" /></label>
+        <button id="menuExportLsBin" type="button">导出 LS BIN</button>
+        <div class="menuDivider"></div>
+        <button id="menuStoreMem" type="button">存入 Compare Memory 快照</button>
+        <label class="menuCheckItem"><input id="menuCompareToggle" type="checkbox" disabled /> 显示 Memory 差异 <small id="menuMemMeta">未存快照</small></label>
+      </div>
+      <div id="channelsPopover" class="popoverCard channelsCard" hidden></div>
     </div>
     <div id="dropOverlay" class="dropOverlay" hidden>
       <div class="dropCard">松开鼠标导入 .xlsx / .xls（原生支持加密 MTK XLS）</div>
