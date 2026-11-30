@@ -293,8 +293,7 @@ export function mountCanvasController(root: HTMLElement, store: AppStore): Canva
     if (m.l1 !== undefined) {
       fStatL1Val.textContent = `${m.l1} TP`;
       fStatL1Sub.textContent = m.rstRiseAt !== undefined ? formatPcnt(m.rstRiseAt, t.pcntPerLine) : '';
-      const riseHint = m.l1ByRise !== undefined && m.l1ByRise !== m.l1 ? `（TP上升沿口径: ${m.l1ByRise}）` : '';
-      fStatL1Btn.title = `STV↓ ${m.stvFallAt !== undefined ? formatPcnt(m.stvFallAt, t.pcntPerLine) : '-'} → RST↑ ${m.rstRiseAt !== undefined ? formatPcnt(m.rstRiseAt, t.pcntPerLine) : '-'} · ${formatDuration(m.l1Seconds)} ${riseHint}（点击跳转查看 RST↑）`;
+      fStatL1Btn.title = `STV↓ ${m.stvFallAt !== undefined ? formatPcnt(m.stvFallAt, t.pcntPerLine) : '-'} → RST↑ ${m.rstRiseAt !== undefined ? formatPcnt(m.rstRiseAt, t.pcntPerLine) : '-'} · ${formatDuration(m.l1Seconds)}（仅计完整 TP 脉冲，贴边不计；点击跳转查看 RST↑）`;
       fStatL1Btn.disabled = false;
     } else {
       fStatL1Val.textContent = '—';
@@ -307,8 +306,7 @@ export function mountCanvasController(root: HTMLElement, store: AppStore): Canva
     if (m.l2 !== undefined) {
       fStatL2Val.textContent = `${m.l2} TP`;
       fStatL2Sub.textContent = m.rstFallAt !== undefined ? formatPcnt(m.rstFallAt, t.pcntPerLine) : '';
-      const riseHint = m.l2ByRise !== undefined && m.l2ByRise !== m.l2 ? `（TP上升沿口径: ${m.l2ByRise}）` : '';
-      fStatL2Btn.title = `STV↓ ${m.stvFallAt !== undefined ? formatPcnt(m.stvFallAt, t.pcntPerLine) : '-'} → RST↓ ${m.rstFallAt !== undefined ? formatPcnt(m.rstFallAt, t.pcntPerLine) : '-'} · ${formatDuration(m.l2Seconds)} ${riseHint}（点击跳转查看 RST↓）`;
+      fStatL2Btn.title = `STV↓ ${m.stvFallAt !== undefined ? formatPcnt(m.stvFallAt, t.pcntPerLine) : '-'} → RST↓ ${m.rstFallAt !== undefined ? formatPcnt(m.rstFallAt, t.pcntPerLine) : '-'} · ${formatDuration(m.l2Seconds)}（仅计完整 TP 脉冲，贴边不计；点击跳转查看 RST↓）`;
       fStatL2Btn.disabled = false;
     } else {
       fStatL2Val.textContent = '—';

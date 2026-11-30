@@ -97,11 +97,12 @@ function makeFrameTestWorkbook(opts: {
 }
 
 describe('1F TP pulse count and STV↓ → RST↑/↓ (L1 / L2) metrics', () => {
-  test('1G1D CMPI: auto-detects BLNK as RST, counts 2250 TP and exact L1/L2, updates live on RST edit', () => {
-    // CMPI 1G1D TP is P60..P534 every line (falling edge @ P534).
-    // STV↓ @ L14.P515 (< P534 -> L14 TP falling edge is #1).
-    // RST↑ @ L2178.P900 -> L14..L2178 inclusive = 2165 TP!
-    // RST↓ @ L2182.P900 -> L14..L2182 inclusive = 2169 TP!
+  test('1G1D CMPI: excludes straddling TP pulse at STV↓ and counts only complete pulses', () => {
+    // CMPI 1G1D TP is P60..P534 every line.
+    // STV↓ @ L14.P515 falls INSIDE L14 TP (P60..P534 -> straddling/贴边 -> EXCLUDED!).
+    // First complete TP pulse is L15 (P60..P534).
+    // RST↑ @ L2178.P900 -> complete pulses L15..L2178 = 2164 TP!
+    // RST↓ @ L2182.P900 -> complete pulses L15..L2182 = 2168 TP!
     const buf = makeFrameTestWorkbook({
       iface: 'CMPI',
       drd: false,
@@ -122,8 +123,8 @@ describe('1F TP pulse count and STV↓ → RST↑/↓ (L1 / L2) metrics', () => 
     assert.equal(m.tpPulsesPerLine, 1);
     assert.equal(m.rstAutoDetected, true);
     assert.equal(m.rstSignalId, 'gpo:2:merge');
-    assert.equal(m.l1, 2165);
-    assert.equal(m.l2, 2169);
+    assert.equal(m.l1, 2164);
+    assert.equal(m.l2, 2168);
     assert.equal(m.rstWidthTp, 4);
 
     // 1F visible signals automatically include Driver_TP and resolved RST!
@@ -131,26 +132,26 @@ describe('1F TP pulse count and STV↓ → RST↑/↓ (L1 / L2) metrics', () => 
     assert.ok(visIds.includes('driver_tp:merge'));
     assert.ok(visIds.includes('gpo:2:merge'));
 
-    // Live edit RST rise LCNT +2 -> L1 shifts from 2165 to 2167, RST width drops from 4 to 2!
+    // Live edit RST rise LCNT +2 -> L1 shifts from 2164 to 2166, RST width drops from 4 to 2!
     const rstGpo = store.state.project.gpos.find((g) => g.index === 2)!;
     assert.equal(applyEntryChanges(store.state.project, rstGpo, rstGpo.entries[0], { lcnt: 2180 }), true);
     store.recalc({ preserveView: true, silent: true });
     const m2 = store.frameTpRstMetrics()!;
-    assert.equal(m2.l1, 2167);
-    assert.equal(m2.l2, 2169);
+    assert.equal(m2.l1, 2166);
+    assert.equal(m2.l2, 2168);
     assert.equal(m2.rstWidthTp, 2);
   });
 
-  test('DRD CMPI: counts 4500 TP (2/L) and exact DRD L1/L2 values', () => {
-    // CMPI DRD TP pulses per line: P110..P254 (fall @ P254) and P1211..P1355 (fall @ P1355).
-    // STV↓ @ L13.P1300 (< P1355 -> L13 2nd pulse is #1).
-    // RST↑ @ L2175.P874 (includes L13#2 + L14..L2174*2 + L2175#1 = 1 + 4322 + 1 = 4324!).
-    // RST↓ @ L2177.P874 (+4 DRD pulses = 4328!).
+  test('DRD CMPI: counts 4500 TP (2/L) and excludes straddling TP at both STV↓ and RST↑', () => {
+    // CMPI DRD TP pulses per line: P110..P254 and P1211..P1355.
+    // STV↓ @ L13.P1100 (< P1211 -> L13 2nd pulse P1211..P1355 is COMPLETE and counts as #1!).
+    // RST↑ @ L2175.P874 -> L13#2 (1) + L14..L2174*2 (4322) + L2175#1 (1) = 4324!
+    // RST↓ @ L2177.P874 -> +4 DRD pulses = 4328!
     const buf = makeFrameTestWorkbook({
       iface: 'CMPI',
       drd: true,
       stvFallLine: 13,
-      stvFallPcnt: 1300,
+      stvFallPcnt: 1100,
       rstRiseLine: 2175,
       rstRisePcnt: 874,
       rstFallLine: 2177,
@@ -164,6 +165,12 @@ describe('1F TP pulse count and STV↓ → RST↑/↓ (L1 / L2) metrics', () => 
     assert.equal(m.l1, 4324);
     assert.equal(m.l2, 4328);
     assert.equal(m.rstWidthTp, 4);
+
+    // If RST↑ lands INSIDE L2175#1 (P110..P254) at P180 -> straddling pulse excluded -> L1 = 4323!
+    const rstGpo = store.state.project.gpos.find((g) => g.index === 2)!;
+    assert.equal(applyEntryChanges(store.state.project, rstGpo, rstGpo.entries[0], { pcnt: 180 }), true);
+    store.recalc({ preserveView: true, silent: true });
+    assert.equal(store.frameTpRstMetrics()!.l1, 4323);
   });
 
   test('CSPI 1G1D EOL-wrapped TP counts exactly 2250 pulses (not 2251) and supports frame-wrapped RST', () => {
@@ -230,9 +237,10 @@ describe('1F TP pulse count and STV↓ → RST↑/↓ (L1 / L2) metrics', () => 
     const m = computeFrameTpRstMetrics([tp, stv], [customRst], timing, { rstSignalId: 'gpo:9:raw' })!;
     assert.equal(m.rstAutoDetected, false);
     assert.equal(m.rstSignalId, 'gpo:9:raw');
-    // STV↓ @ L2.P100, TP falls @ L2.P300..L7.P300 -> 6 TP for L1; L2.P300..L9.P300 -> 8 TP for L2
-    assert.equal(m.l1, 6);
-    assert.equal(m.l2, 8);
+    // STV↓ @ L2.P100 equals L2 TP rise (P100) -> L2 TP is straddling/touching STV↓ -> excluded!
+    // Complete pulses strictly inside (L2.P100, L7.P500]: L3..L7 = 5 TP for L1; L3..L9 = 7 TP for L2
+    assert.equal(m.l1, 5);
+    assert.equal(m.l2, 7);
     assert.equal(m.rstWidthTp, 2);
   });
 });

@@ -13,18 +13,15 @@ export type FrameTpRstMetrics = {
   rstAutoDetected: boolean;
   rstRiseAt?: number;
   rstFallAt?: number;
-  /** Number of TP pulses (by TP falling edge) from STV falling edge to RST rising edge. */
+  /** Number of complete TP pulses strictly inside (STV↓, RST↑] (straddling/clipped pulses excluded). */
   l1?: number;
-  /** Number of TP pulses (by TP falling edge) from STV falling edge to RST falling edge. */
+  /** Number of complete TP pulses strictly inside (STV↓, RST↓] (straddling/clipped pulses excluded). */
   l2?: number;
   /** Number of TP pulses spanned by the RST high pulse (L2 - L1, wrap-aware). */
   rstWidthTp?: number;
   l1Seconds?: number;
   l2Seconds?: number;
   rstWidthSeconds?: number;
-  /** Cross-check counts using TP rising edges (differs by 1 only if STV↓ lands inside a TP high pulse). */
-  l1ByRise?: number;
-  l2ByRise?: number;
   wrappedAroundFrame?: boolean;
 };
 
@@ -123,25 +120,10 @@ export function computeFrameTpRstMetrics(
     options.rstSignalId,
   );
 
-  // Extract 1-frame TP falling & rising edges inside [0, framePcnt)
-  const tpFalls = tpSig
-    ? tpSig.edges
-        .filter((e) => e.edge === 'falling' && e.at >= 0 && e.at < framePcnt)
-        .map((e) => e.at)
-        .sort((a, b) => a - b)
-    : [];
-  const tpRises = tpSig
-    ? tpSig.edges
-        .filter((e) => e.edge === 'rising' && e.at >= 0 && e.at < framePcnt)
-        .map((e) => e.at)
-        .sort((a, b) => a - b)
-    : [];
-
-  const tpCount = tpSig
-    ? tpFalls.length > 0
-      ? tpFalls.length
-      : countFramePulses(tpSig, framePcnt)
-    : 0;
+  // Extract 1-frame complete TP pulses [{ rise, fall }] inside [0, framePcnt),
+  // merging a frame-boundary-wrapped pulse ([0..a] + [b..framePcnt]) into one { rise: b, fall: a } pulse.
+  const tpPulses = tpSig ? extractFramePulses(tpSig, framePcnt) : [];
+  const tpCount = tpPulses.length;
   const tpPulsesPerLine =
     timing.vtotal > 0 && tpCount > 0
       ? Math.round((tpCount / timing.vtotal) * 100) / 100
@@ -183,25 +165,21 @@ export function computeFrameTpRstMetrics(
 
   let l1: number | undefined;
   let l2: number | undefined;
-  let l1ByRise: number | undefined;
-  let l2ByRise: number | undefined;
   let rstWidthTp: number | undefined;
   let l1Seconds: number | undefined;
   let l2Seconds: number | undefined;
   let rstWidthSeconds: number | undefined;
   let wrappedAroundFrame = false;
 
-  if (stvFallAt !== undefined && tpFalls.length > 0) {
+  if (stvFallAt !== undefined && tpPulses.length > 0) {
     if (rstRiseAt !== undefined) {
-      l1 = countEdgesBetween(tpFalls, stvFallAt, rstRiseAt);
-      l1ByRise = tpRises.length > 0 ? countEdgesBetween(tpRises, stvFallAt, rstRiseAt) : undefined;
+      l1 = countCompletePulsesBetween(tpPulses, stvFallAt, rstRiseAt, framePcnt);
       const d1 = wrappedDelta(stvFallAt, rstRiseAt, framePcnt);
       l1Seconds = d1 * timing.pcntSeconds;
       if (rstRiseAt < stvFallAt) wrappedAroundFrame = true;
     }
     if (rstFallAt !== undefined) {
-      l2 = countEdgesBetween(tpFalls, stvFallAt, rstFallAt);
-      l2ByRise = tpRises.length > 0 ? countEdgesBetween(tpRises, stvFallAt, rstFallAt) : undefined;
+      l2 = countCompletePulsesBetween(tpPulses, stvFallAt, rstFallAt, framePcnt);
       const d2 = wrappedDelta(stvFallAt, rstFallAt, framePcnt);
       l2Seconds = d2 * timing.pcntSeconds;
       if (rstFallAt < stvFallAt) wrappedAroundFrame = true;
@@ -233,22 +211,52 @@ export function computeFrameTpRstMetrics(
     l1Seconds,
     l2Seconds,
     rstWidthSeconds,
-    l1ByRise,
-    l2ByRise,
     wrappedAroundFrame,
   };
 }
 
-function countEdgesBetween(sortedEdges: number[], startExclusive: number, endInclusive: number): number {
+type PulseSpan = { rise: number; fall: number };
+
+/**
+ * Extract each positive pulse { rise, fall } inside [0, framePcnt),
+ * coalescing a wrap-around pulse ([0..a] + [b..framePcnt]) into { rise: b, fall: a }.
+ */
+function extractFramePulses(signal: SignalTrace, framePcnt: number): PulseSpan[] {
+  const highs = signal.segments
+    .filter((s) => s.level === 1 && s.start < framePcnt && s.end > 0)
+    .map((s) => ({
+      rise: Math.max(0, s.start),
+      fall: Math.min(framePcnt, s.end),
+    }))
+    .filter((p) => p.fall > p.rise);
+
+  if (highs.length >= 2 && highs[0].rise <= 0 && highs[highs.length - 1].fall >= framePcnt) {
+    const first = highs[0];
+    const last = highs[highs.length - 1];
+    return [...highs.slice(1, -1), { rise: last.rise, fall: first.fall }];
+  }
+  return highs;
+}
+
+/**
+ * Count ONLY complete pulses strictly inside (start, end] on the cyclic [0, framePcnt) timeline.
+ * Any pulse straddling/clipped by `start` (rise <= start < fall) or `end` (rise < end < fall) is excluded.
+ */
+function countCompletePulsesBetween(
+  pulses: PulseSpan[],
+  start: number,
+  end: number,
+  framePcnt: number,
+): number {
+  const rel = (at: number) => ((at - start) % framePcnt + framePcnt) % framePcnt;
+  const span = rel(end);
+  if (span === 0) return 0;
   let count = 0;
-  if (endInclusive >= startExclusive) {
-    for (const at of sortedEdges) {
-      if (at > startExclusive && at <= endInclusive) count += 1;
-    }
-  } else {
-    // Wraps across the frame boundary: (startExclusive, framePcnt) U [0, endInclusive]
-    for (const at of sortedEdges) {
-      if (at > startExclusive || at <= endInclusive) count += 1;
+  for (const p of pulses) {
+    const r = rel(p.rise);
+    const f = rel(p.fall);
+    if (r > 0 && f >= r && f <= span) {
+      count += 1;
     }
   }
   return count;
