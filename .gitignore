@@ -27,6 +27,7 @@ engine-rs/target/
 *.zip
 !docs/assets/
 !docs/assets/*.jpg
+!docs/assets/*.png
 archives/
 brainstorming.md
 
