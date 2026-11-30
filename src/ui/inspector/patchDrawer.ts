@@ -2,7 +2,7 @@ import { patchBiff8Xls } from '../../core/biff8Patch';
 import { isOle2Buffer } from '../../core/mtkXlsDecrypt';
 import type { AppStore } from '../../state/store';
 import { downloadBlob, htmlAttr, htmlText } from '../domUtils';
-import { exportPatchedWorkbook, patchXlsxZip } from '../xlsxPatch';
+import { buildPatchedFileName, exportPatchedWorkbook, patchXlsxZip } from '../xlsxPatch';
 
 export function renderPatchDrawerHtml(store: AppStore): string {
   const patches = store.effectivePatches();
@@ -86,28 +86,31 @@ export function exportPatches(store: AppStore, format: 'xlsx' | 'biff8'): void {
   }
   try {
     const srcName = store.state.sourceFileName ?? parsed.fileName;
-    const baseName = parsed.fileName.replace(/\.(xlsx|xlsm|xls)$/i, '');
     const srcBuf = store.state.sourceFileBuffer;
+    const now = new Date();
     if (format === 'biff8' && parsed.sourceFormat === 'xls' && srcBuf && isOle2Buffer(srcBuf)) {
+      const outName = buildPatchedFileName(parsed.fileName, 'xls', now);
       const out = patchBiff8Xls(srcBuf, patches);
-      downloadBlob(`${baseName}.patched.xls`, out, 'application/vnd.ms-excel');
+      downloadBlob(outName, out, 'application/vnd.ms-excel');
       store.state.lastExportedPatchCount = patches.length;
-      store.notify('ok', `已原格式无损导出 ${baseName}.patched.xls（${patches.length} 处修改，保留全部原样式与结构）`);
+      store.notify('ok', `已原格式无损导出 ${outName}（${patches.length} 处修改，保留全部原样式与结构）`);
     } else if (format === 'xlsx' && parsed.sourceFormat !== 'xls' && srcBuf && /\.(xlsx|xlsm)$/i.test(srcName)) {
       const ext = /\.xlsm$/i.test(srcName) ? 'xlsm' : 'xlsx';
+      const outName = buildPatchedFileName(parsed.fileName, ext, now);
       const out = patchXlsxZip(srcBuf, patches);
-      downloadBlob(`${baseName}.patched.${ext}`, out, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      downloadBlob(outName, out, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       store.state.lastExportedPatchCount = patches.length;
-      store.notify('ok', `已原格式无损导出 ${baseName}.patched.${ext}（${patches.length} 处修改，保留全部原样式与公式）`);
+      store.notify('ok', `已原格式无损导出 ${outName}（${patches.length} 处修改，保留全部原样式与公式）`);
     } else {
       const out = exportPatchedWorkbook(parsed.workbook, patches, format);
       const ext = format === 'biff8' ? 'xls' : 'xlsx';
+      const outName = buildPatchedFileName(parsed.fileName, ext, now);
       const mime = format === 'biff8'
         ? 'application/vnd.ms-excel'
         : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-      downloadBlob(`${baseName}.patched.${ext}`, out, mime);
+      downloadBlob(outName, out, mime);
       store.state.lastExportedPatchCount = patches.length;
-      store.notify('warn', `已跨格式另存 ${baseName}.patched.${ext}（${patches.length} 处修改，纯数据不含原样式；如需保留原格式请导出原扩展名）`, 5500);
+      store.notify('warn', `已跨格式另存 ${outName}（${patches.length} 处修改，纯数据不含原样式；如需保留原格式请导出原扩展名）`, 5500);
     }
     store.emit('toolbar', 'patches');
   } catch (error) {

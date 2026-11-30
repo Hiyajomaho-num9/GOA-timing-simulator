@@ -8,6 +8,28 @@ const REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationsh
 const XML_NS = 'http://www.w3.org/XML/1998/namespace';
 
 /**
+ * Format local timestamp as YYYYMMDD_HHMMSS for Windows-safe, chronologically sortable export filenames.
+ */
+export function formatExportTimestamp(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+}
+
+/**
+ * Build a standardized patched export filename:
+ * `<base>.patched.<YYYYMMDD_HHMMSS>.<ext>`.
+ * Replaces any previous `.patched` or `.patched.<timestamp>` suffix when re-exporting an already patched file.
+ */
+export function buildPatchedFileName(originalName: string, ext: string, now = new Date()): string {
+  const stripped = originalName
+    .replace(/\.(xlsx|xlsm|xls)$/i, '')
+    .replace(/\.patched(?:\.\d{8}_\d{6})?$/i, '');
+  const base = stripped || 'workbook';
+  const cleanExt = ext.replace(/^\./, '').toLowerCase();
+  return `${base}.patched.${formatExportTimestamp(now)}.${cleanExt}`;
+}
+
+/**
  * Coalesce chronological patches per (sheet, cell) into net effective diffs.
  * Drops entries whose final value equals their original value.
  */

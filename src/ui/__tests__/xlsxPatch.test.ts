@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DOMParser } from '@xmldom/xmldom';
 import { strFromU8, strToU8, zipSync, unzipSync } from 'fflate';
 import * as XLSX from 'xlsx';
-import { coalescePatches, exportPatchedWorkbook, patchXlsxZip } from '../xlsxPatch';
+import { buildPatchedFileName, coalescePatches, exportPatchedWorkbook, patchXlsxZip } from '../xlsxPatch';
 import { parseXlsxBuffer } from '../../core/xlsxParser';
 import { applyEntryChanges } from '../../core/entryEdits';
 import { addMeasurement } from '../../core/measurements';
@@ -100,4 +100,20 @@ test('coalescePatches and exportPatchedWorkbook support net diffs and biff8/xlsx
   const outXls = exportPatchedWorkbook(parsed.workbook, [{ ...patch(targetCell.address, 42), sheet: targetCell.sheet }], 'biff8');
   const restored = parseXlsxBuffer(outXls.buffer.slice(outXls.byteOffset, outXls.byteOffset + outXls.byteLength) as ArrayBuffer, 'patched.xls', 60);
   assert.equal(restored.gpos[0].entries[0].pcnt, 42);
+});
+
+test('buildPatchedFileName appends YYYYMMDD_HHMMSS timestamp and deduplicates prior .patched suffixes', () => {
+  const t1 = new Date(2026, 10, 30, 13, 49, 5); // 2026-11-30 13:49:05 local
+  assert.equal(buildPatchedFileName('panel_demo.xls', 'xls', t1), 'panel_demo.patched.20261130_134905.xls');
+  assert.equal(buildPatchedFileName('panel_demo.xlsx', 'xlsx', t1), 'panel_demo.patched.20261130_134905.xlsx');
+
+  const t2 = new Date(2026, 10, 30, 14, 5, 9);
+  assert.equal(
+    buildPatchedFileName('panel_demo.patched.20261130_134905.xls', 'xls', t2),
+    'panel_demo.patched.20261130_140509.xls',
+  );
+  assert.equal(
+    buildPatchedFileName('panel_demo.patched.xlsx', 'xlsx', t2),
+    'panel_demo.patched.20261130_140509.xlsx',
+  );
 });
