@@ -27,6 +27,29 @@ export function coalescePatches(patches: PatchItem[]): PatchItem[] {
   return [...map.values()].filter((item) => item.oldValue !== item.newValue);
 }
 
+function sanitizeExportSheetName(name: string, usedLower: Set<string>): string {
+  let out = name
+    .replace(/[:\\/?*[\]]/g, '_')
+    .replace(/^'+|'+$/g, '')
+    .trim();
+  if (!out) out = 'Sheet';
+  if (out.toLowerCase() === 'history') out = `${out}_`;
+  if (out.length > 31) out = out.slice(0, 31);
+  if (!usedLower.has(out.toLowerCase())) {
+    usedLower.add(out.toLowerCase());
+    return out;
+  }
+  for (let i = 1; i < 1000; i += 1) {
+    const suffix = `_${i}`;
+    const candidate = `${out.slice(0, 31 - suffix.length)}${suffix}`;
+    if (!usedLower.has(candidate.toLowerCase())) {
+      usedLower.add(candidate.toLowerCase());
+      return candidate;
+    }
+  }
+  return out;
+}
+
 /**
  * Export a patched workbook from an in-memory SheetJS WorkBook (used when
  * the imported source was .xls / encrypted .xls where ZIP patching is unavailable).
@@ -37,20 +60,27 @@ export function exportPatchedWorkbook(
   bookType: 'xlsx' | 'biff8' = 'xlsx',
 ): Uint8Array {
   const effective = coalescePatches(patches);
-  // Clone workbook via write+read or shallow-copy sheets so we don't mutate parsed original.
+  // Clone workbook via shallow-copy sheets so we don't mutate parsed original.
+  // Sanitize reserved sheet names (e.g. MTK's "History" changelog sheet, which SheetJS refuses to write).
   const clonedSheets: Record<string, XLSX.WorkSheet> = {};
+  const exportedNames: string[] = [];
+  const nameMap = new Map<string, string>();
+  const usedLower = new Set<string>();
   for (const name of workbook.SheetNames) {
     const src = workbook.Sheets[name];
     if (!src) continue;
+    const safeName = sanitizeExportSheetName(name, usedLower);
+    nameMap.set(name, safeName);
+    exportedNames.push(safeName);
     const copy: XLSX.WorkSheet = {};
     for (const k of Object.keys(src)) {
       const val = src[k];
       copy[k] = val && typeof val === 'object' ? { ...val } : val;
     }
-    clonedSheets[name] = copy;
+    clonedSheets[safeName] = copy;
   }
   const copyWb: XLSX.WorkBook = {
-    SheetNames: [...workbook.SheetNames],
+    SheetNames: exportedNames,
     Sheets: clonedSheets,
   };
   if (bookType === 'xlsx' && workbook.Props) {
@@ -61,7 +91,8 @@ export function exportPatchedWorkbook(
     if (typeof patch.newValue === 'number' && !Number.isFinite(patch.newValue)) {
       throw new Error('不能导出非有限数值：' + patch.cell);
     }
-    const sheet = copyWb.Sheets[patch.sheet];
+    const targetSheetName = nameMap.get(patch.sheet) ?? patch.sheet;
+    const sheet = copyWb.Sheets[targetSheetName];
     if (!sheet) throw new Error('找不到工作表：' + patch.sheet);
     const addr = patch.cell.toUpperCase();
     if (patch.newValue === null) {

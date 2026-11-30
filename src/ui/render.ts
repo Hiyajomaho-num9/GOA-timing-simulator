@@ -45,10 +45,11 @@ export function mountApp(root: HTMLElement): void {
 
   function renderTabs(): void {
     const patchCount = store.effectivePatches().length;
+    const isMt9603 = store.state.project.timing?.soc === 'mt9603';
     const tabs: Array<[InspectorTab, string]> = [
       ['gpio', 'GPIO / 测量'],
       ['combin', 'Combin / Mask'],
-      ['level', 'Level Shifter'],
+      ['level', isMt9603 ? 'TP / Level Shifter' : 'Level Shifter'],
       ['patches', patchCount > 0 ? `修改 (${patchCount})` : '修改'],
     ];
     tabsHost.innerHTML = tabs

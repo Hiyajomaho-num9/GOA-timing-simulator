@@ -1,8 +1,9 @@
 import { defaultTpGeneratorConfig, ek86707aSet1OutputCount } from './types';
-import type { CombinType, DraftProject, Edge, DualEk86707aConfig, Ek86707aConfig, Ek86707aCommonConfig, Ek86752bConfig, GpoConfig, Iml7272bConfig, LogicLevel, Segment, SignalFamily, SignalTrace, SimulationResult, TerCpv2Inference, TimingBase, TpGeneratorConfig } from './types';
+import type { CombinType, DraftProject, Edge, DualEk86707aConfig, Ek86707aConfig, Ek86707aCommonConfig, Ek86752bConfig, GpoConfig, Iml7272bConfig, LogicLevel, Mt9603P2pConfig, Segment, SignalFamily, SignalTrace, SimulationResult, TerCpv2Inference, TimingBase, TpGeneratorConfig } from './types';
 import { absPcnt, formatCount4 } from './time';
 import { resolveMeasurement } from './measurements';
 import { entryValidationErrors } from './entryEdits';
+import { fitMt9603Tp } from './mt9603P2p';
 
 const COLORS = [
   '#7fa6bd',
@@ -52,7 +53,7 @@ export function simulateProject(project: DraftProject): SimulationResult {
   const families = detectFamilies(project.gpos);
   const signals = buildDisplaySignals(families, rawSignals, mergeSignals, project.rstGpo);
   if (timing.soc === 'mt9603') {
-    upsertMt9603DriverTp(signals, project.tpGenerator, timing, warnings);
+    upsertMt9603DriverTp(signals, project.tpGenerator, project.p2pConfig, timing, warnings);
   }
   const gpoSignals = buildGpoSignals(project.gpos, rawSignals, mergeSignals);
   if (isEk86707a(project.levelShifter)) {
@@ -111,8 +112,14 @@ function ekMappedGpoIndex(id: string | undefined, gpoSignals: SignalTrace[]): nu
   return gpoSignals.find((signal) => signal.id === id)?.sourceGpo;
 }
 
-function upsertMt9603DriverTp(signals: SignalTrace[], config: TpGeneratorConfig | undefined, timing: TimingBase, warnings: string[]): void {
-  const synthetic = buildMt9603DriverTp(config ?? defaultTpGeneratorConfig(), timing, warnings);
+function upsertMt9603DriverTp(
+  signals: SignalTrace[],
+  config: TpGeneratorConfig | undefined,
+  p2pConfig: Mt9603P2pConfig | undefined,
+  timing: TimingBase,
+  warnings: string[],
+): void {
+  const synthetic = buildMt9603DriverTp(config ?? defaultTpGeneratorConfig(), p2pConfig, timing, warnings);
   for (const id of ['driver_tp:raw', 'driver_tp:source', 'driver_tp:merge']) {
     const index = signals.findIndex((signal) => signal.id === id);
     if (index >= 0) signals.splice(index, 1);
@@ -123,18 +130,67 @@ function upsertMt9603DriverTp(signals: SignalTrace[], config: TpGeneratorConfig 
   );
 }
 
-function buildMt9603DriverTp(config: TpGeneratorConfig, timing: TimingBase, warnings: string[]): SignalTrace {
-  const total = timing.pcntPerLine * timing.vtotal;
-  const start = Math.min(2, Math.max(0, total - 1));
-  const width = parseDurationToPcnt(config.driverTpWidth, timing, 3e-6);
+function buildMt9603DriverTp(
+  config: TpGeneratorConfig,
+  p2pConfig: Mt9603P2pConfig | undefined,
+  timing: TimingBase,
+  warnings: string[],
+): SignalTrace {
+  const linePcnt = Math.max(1, timing.pcntPerLine);
+  const total = linePcnt * timing.vtotal;
+
+  if (p2pConfig && p2pConfig.protocol !== 'manual') {
+    const fit = fitMt9603Tp(p2pConfig, timing);
+    if (fit.warning) warnings.push(fit.warning);
+    const highs: Segment[] = [];
+    // Include any wrap-around tail from line -1 so Frame 0 Line 0 is seamlessly periodic.
+    for (const offset of fit.pulseOffsetsPcnt) {
+      if (offset + fit.widthPcnt > linePcnt) {
+        const tailEnd = Math.min(offset + fit.widthPcnt - linePcnt, total);
+        if (tailEnd > 0) {
+          highs.push({ start: 0, end: tailEnd, level: 1, source: 'mt9603-p2p-cmd-tp' });
+        }
+      }
+    }
+    for (let line = 0; line < timing.vtotal; line += 1) {
+      const lineBase = line * linePcnt;
+      for (const offset of fit.pulseOffsetsPcnt) {
+        const startAt = lineBase + offset;
+        if (startAt >= total) continue;
+        highs.push({
+          start: startAt,
+          end: Math.min(startAt + fit.widthPcnt, total),
+          level: 1,
+          source: 'mt9603-p2p-cmd-tp',
+        });
+      }
+    }
+    const segments = highPulsesToSegments(highs, total, 'mt9603-p2p-cmd-tp-low');
+    const trace = makeSignal('driver_tp:merge', 'Driver_TP out', 'merge', segments, undefined);
+    trace.note = fit.formulaText;
+    return trace;
+  }
+
   const period = parseMt9603DriverTpPeriod(config, timing);
   const effectivePeriod = Math.max(1, period);
+  const rawStart = 2 + Math.round(p2pConfig?.phaseOffsetPcnt ?? 0);
+  const start = Math.min(
+    ((rawStart % effectivePeriod) + effectivePeriod) % effectivePeriod,
+    Math.max(0, total - 1),
+  );
+  const width = parseDurationToPcnt(config.driverTpWidth, timing, 3e-6);
   let effectiveWidth = Math.max(1, width);
   if (effectiveWidth >= effectivePeriod) {
     effectiveWidth = Math.max(1, effectivePeriod - 1);
     warnings.push(`MT9603 Driver_TP: width=${width}pcnt >= period=${period}pcnt，已裁到 ${effectiveWidth}pcnt。`);
   }
   const highs: Segment[] = [];
+  if (start + effectiveWidth > effectivePeriod) {
+    const tailEnd = Math.min(start + effectiveWidth - effectivePeriod, total);
+    if (tailEnd > 0) {
+      highs.push({ start: 0, end: tailEnd, level: 1, source: 'mt9603-data-cmd-driver-tp' });
+    }
+  }
   for (let at = start; at < total; at += effectivePeriod) {
     highs.push({ start: at, end: Math.min(at + effectiveWidth, total), level: 1, source: 'mt9603-data-cmd-driver-tp' });
   }

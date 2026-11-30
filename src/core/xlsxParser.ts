@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import type { CellRef, CombinType, EntryEncoding, GpoConfig, GpoEntry, LogicLevel, ParsedWorkbook, SheetRow, SocProfile } from './types';
 import { makeTimingBase } from './time';
 import { decodeWorkbookGraffito, decryptMtkXlsBuffer } from './mtkXlsDecrypt';
+import { parseMt9603P2pConfig } from './mt9603P2p';
 
 const GPIO_SHEET = 'GPIO';
 const PANEL_SHEET = 'Panel';
@@ -29,6 +30,7 @@ export function parseXlsxBuffer(buffer: ArrayBuffer, fileName: string, frameRate
   });
   const gpos = buildGpos(gpioRows, soc);
   if (!gpos.some((gpo) => gpo.entries.length > 0)) throw new Error('GPIO 工作表没有可识别的 GPO entry。');
+  const p2pConfig = soc === 'mt9603' ? parseMt9603P2pConfig(workbook, panelInterface, timing) : undefined;
   const sourceFormat: 'xlsx' | 'xls' = decrypted.isOle2 || /\.xls$/i.test(fileName) ? 'xls' : 'xlsx';
   return {
     workbook,
@@ -40,6 +42,7 @@ export function parseXlsxBuffer(buffer: ArrayBuffer, fileName: string, frameRate
     sourceFormat,
     wasEncrypted: decrypted.wasEncrypted,
     panelInterface,
+    p2pConfig,
   };
 }
 

@@ -107,7 +107,7 @@ export function createWaveformEngine(project: DraftProject): WaveformEngine {
   // CK / LS / MT9603 driver_tp come from the cached full-frame sim result.
   for (const trace of [...sim.signals, ...sim.gpoSignals]) {
     if (resolvers.has(trace.id)) continue;
-    register(trace.id, { kind: 'cached', trace, repeatFrame: trace.kind === 'ck' || trace.id.startsWith('ls:') }, trace.name);
+    register(trace.id, { kind: 'cached', trace, repeatFrame: trace.kind === 'ck' || trace.id.startsWith('ls:') || trace.id.startsWith('driver_tp:') }, trace.name);
   }
 
   function register(id: string, resolver: Resolver, name: string): void {

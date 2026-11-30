@@ -2,6 +2,13 @@ import { cloneModel } from '../core/clone';
 import { applyEntryChanges, type EntryChanges } from '../core/entryEdits';
 import { applyGpoChange } from '../core/gpoEdits';
 import { addMeasurement, parseTargetSeconds, resolveMeasurement } from '../core/measurements';
+import {
+  applyCedsSoeEdit,
+  applyP2pCmdByteEdit,
+  applyP2pCmdWordEdit,
+  applyP2pRegisterEdit,
+  restoreP2pRegisterCell,
+} from '../core/mt9603P2p';
 import { simulateProject } from '../core/simulator';
 import { makeTimingBase } from '../core/time';
 import {
@@ -15,6 +22,8 @@ import {
   type LevelShifterConfig,
   type Measurement,
   type MeasurementResult,
+  type Mt9603P2pConfig,
+  type P2pProtocol,
   type PatchItem,
   type SignalTrace,
   type TimingBase,
@@ -75,6 +84,7 @@ type HistorySnapshot = {
   patches: PatchItem[];
   levelShifter: LevelShifterConfig;
   tpGenerator?: TpGeneratorConfig;
+  p2pConfig?: Mt9603P2pConfig;
   timing?: TimingBase;
   measurements: Measurement[];
   nextMeasurementNumber?: number;
@@ -251,6 +261,7 @@ export class AppStore {
       patches: cloneModel(this.state.project.patches),
       levelShifter: cloneModel(this.state.project.levelShifter),
       tpGenerator: this.state.project.tpGenerator ? cloneModel(this.state.project.tpGenerator) : undefined,
+      p2pConfig: this.state.project.p2pConfig ? cloneModel(this.state.project.p2pConfig) : undefined,
       timing: this.state.project.timing ? { ...this.state.project.timing } : undefined,
       measurements: cloneModel(this.state.project.measurements),
       nextMeasurementNumber: this.state.project.nextMeasurementNumber,
@@ -298,6 +309,7 @@ export class AppStore {
     this.state.project.patches = cloneModel(snapshot.patches);
     this.state.project.levelShifter = cloneModel(snapshot.levelShifter);
     this.state.project.tpGenerator = snapshot.tpGenerator ? cloneModel(snapshot.tpGenerator) : undefined;
+    this.state.project.p2pConfig = snapshot.p2pConfig ? cloneModel(snapshot.p2pConfig) : undefined;
     if (snapshot.timing) {
       this.state.project.timing = { ...snapshot.timing };
       if (this.state.project.parsed) this.state.project.parsed.timing = { ...snapshot.timing };
@@ -324,6 +336,7 @@ export class AppStore {
       gpos: cloneModel(parsed.gpos),
       levelShifter: currentLs,
       tpGenerator: currentTp,
+      p2pConfig: parsed.p2pConfig ? cloneModel(parsed.p2pConfig) : undefined,
       manualEdges: [],
       measurements: [],
       patches: [],
@@ -354,12 +367,15 @@ export class AppStore {
 
     const encTag = parsed.wasEncrypted ? ' · 已自动解密 RC4/Graffito' : '';
     const ifaceTag = parsed.panelInterface ? ` · ${parsed.panelInterface}` : '';
+    const p2pTag = parsed.p2pConfig && parsed.p2pConfig.protocol !== 'manual'
+      ? ` · TP 自动拟合(${parsed.p2pConfig.protocol.toUpperCase()}/${parsed.p2pConfig.architecture.toUpperCase()})`
+      : '';
     this.recalc({
       preserveView: false,
       clearTransientCursors: true,
       silent: true,
     });
-    this.notify('ok', `已加载 ${fileName}（${parsed.soc.toUpperCase()}${ifaceTag}${encTag}，${parsed.gpos.length} 路 GPO）`);
+    this.notify('ok', `已加载 ${fileName}（${parsed.soc.toUpperCase()}${ifaceTag}${p2pTag}${encTag}，${parsed.gpos.length} 路 GPO）`);
   }
 
   recalc(options: { preserveView?: boolean; clearTransientCursors?: boolean; silent?: boolean } = {}): void {
@@ -503,6 +519,10 @@ export class AppStore {
       }
     }
 
+    if (!restored) {
+      restored = restoreP2pRegisterCell(this.state.project.p2pConfig, sheet, upper, target.oldValue);
+    }
+
     if (!restored) return false;
     this.state.undoStack.push(snap);
     if (this.state.undoStack.length > MAX_UNDO_HISTORY) this.state.undoStack.shift();
@@ -520,9 +540,139 @@ export class AppStore {
     if (!parsed || this.effectivePatches().length === 0) return false;
     this.pushUndo('全部回退到原始值');
     this.state.project.gpos = cloneModel(parsed.gpos);
+    this.state.project.p2pConfig = parsed.p2pConfig ? cloneModel(parsed.p2pConfig) : undefined;
     this.state.project.patches = [];
     this.recalc({ preserveView: true, clearTransientCursors: false, silent: true });
     this.notify('ok', '已回退全部修改');
+    return true;
+  }
+
+  // ---------- MT9603 P2P CMD & TP Fitting Edits ----------
+
+  ensureP2pConfig(): Mt9603P2pConfig {
+    if (!this.state.project.p2pConfig) {
+      const timing = this.state.project.timing;
+      const dclk = timing?.panelDclk && timing.panelDclk > 0
+        ? timing.panelDclk
+        : timing ? timing.htotal * timing.vtotal * timing.frameRate : 594e6;
+      const wordSec = 12 / Math.max(1, dclk);
+      this.state.project.p2pConfig = {
+        detectedProtocol: 'manual',
+        protocol: 'manual',
+        architecture: '1g1d',
+        laneCount: 12,
+        bankCount: 12,
+        refChannel: 0,
+        syncAllChannels: true,
+        registers: [],
+        cmpiOverheadPkts: 3,
+        cedsStepPcnt: timing ? Math.max(1, Math.round(wordSec / timing.pcntSeconds)) : 6,
+        chpiTpByteSlot: 'ctrl_l_b1',
+        chpiStepNs: Number((wordSec * 1e9).toFixed(3)),
+        phaseOffsetPcnt: 0,
+      };
+    }
+    return this.state.project.p2pConfig;
+  }
+
+  setP2pProtocol(protocol: P2pProtocol): void {
+    const p2p = this.ensureP2pConfig();
+    if (p2p.protocol === protocol) return;
+    this.pushUndo(`切换 P2P 协议 → ${protocol.toUpperCase()}`);
+    this.state.project.p2pConfig = { ...p2p, protocol };
+    this.recalc({ preserveView: true, clearTransientCursors: false });
+  }
+
+  updateP2pOptions(
+    patch: Partial<Pick<
+      Mt9603P2pConfig,
+      | 'refChannel'
+      | 'syncAllChannels'
+      | 'architecture'
+      | 'laneCount'
+      | 'cmpiOverheadPkts'
+      | 'cedsStepPcnt'
+      | 'chpiTpByteSlot'
+      | 'chpiStepNs'
+      | 'phaseOffsetPcnt'
+    >>,
+    label = '调整 MT9603 P2P 参数',
+  ): void {
+    const p2p = this.ensureP2pConfig();
+    this.pushUndo(label);
+    this.state.project.p2pConfig = { ...p2p, ...patch };
+    this.recalc({ preserveView: true, clearTransientCursors: false });
+  }
+
+  editP2pRegister(
+    spec: {
+      id: string;
+      group: string;
+      name: string;
+      cmdSlot?: number;
+      channel?: number;
+      format: 'hex' | 'dec';
+    },
+    nextValue: number,
+    label?: string,
+  ): boolean {
+    this.ensureP2pConfig();
+    const snap = this.captureSnapshot(label ?? `修改 ${spec.name}`);
+    const changed = applyP2pRegisterEdit(this.state.project, spec, nextValue);
+    if (!changed) return false;
+    this.state.undoStack.push(snap);
+    if (this.state.undoStack.length > MAX_UNDO_HISTORY) this.state.undoStack.shift();
+    this.state.redoStack = [];
+    this.recalc({ preserveView: true, clearTransientCursors: false, silent: true });
+    return true;
+  }
+
+  editP2pCmdWord(cmdSlot: number, nextValue: number, label?: string): boolean {
+    const p2p = this.ensureP2pConfig();
+    const snap = this.captureSnapshot(label ?? `修改 P2P_CMD${cmdSlot}`);
+    const changed = applyP2pCmdWordEdit(this.state.project, cmdSlot, nextValue, p2p.syncAllChannels);
+    if (!changed) return false;
+    this.state.undoStack.push(snap);
+    if (this.state.undoStack.length > MAX_UNDO_HISTORY) this.state.undoStack.shift();
+    this.state.redoStack = [];
+    this.recalc({ preserveView: true, clearTransientCursors: false, silent: true });
+    return true;
+  }
+
+  editP2pCmdByte(
+    cmdSlot: number,
+    byteIndex: number,
+    byteValue: number,
+    label?: string,
+    channelOverride?: number,
+  ): boolean {
+    const p2p = this.ensureP2pConfig();
+    const snap = this.captureSnapshot(label ?? `修改 P2P_CMD${cmdSlot} Byte${byteIndex}`);
+    const changed = applyP2pCmdByteEdit(
+      this.state.project,
+      cmdSlot,
+      byteIndex,
+      byteValue,
+      p2p.syncAllChannels,
+      channelOverride,
+    );
+    if (!changed) return false;
+    this.state.undoStack.push(snap);
+    if (this.state.undoStack.length > MAX_UNDO_HISTORY) this.state.undoStack.shift();
+    this.state.redoStack = [];
+    this.recalc({ preserveView: true, clearTransientCursors: false, silent: true });
+    return true;
+  }
+
+  editCedsSoe(changes: { soeStart?: number; soeEnd?: number }, label = '修改 CEDS SOE'): boolean {
+    const p2p = this.ensureP2pConfig();
+    const snap = this.captureSnapshot(label);
+    const changed = applyCedsSoeEdit(this.state.project, changes, p2p.syncAllChannels);
+    if (!changed) return false;
+    this.state.undoStack.push(snap);
+    if (this.state.undoStack.length > MAX_UNDO_HISTORY) this.state.undoStack.shift();
+    this.state.redoStack = [];
+    this.recalc({ preserveView: true, clearTransientCursors: false, silent: true });
     return true;
   }
 
@@ -1039,6 +1189,7 @@ export class AppStore {
       gpos: cloneModel(this.state.project.gpos),
       levelShifter: cloneModel(this.state.project.levelShifter),
       tpGenerator: this.state.project.tpGenerator ? cloneModel(this.state.project.tpGenerator) : undefined,
+      p2pConfig: this.state.project.p2pConfig ? cloneModel(this.state.project.p2pConfig) : undefined,
       rstGpo: this.state.project.rstGpo,
       manualEdges: this.state.project.manualEdges ? cloneModel(this.state.project.manualEdges) : undefined,
       measurements: cloneModel(this.state.project.measurements),

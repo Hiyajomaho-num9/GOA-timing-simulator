@@ -647,6 +647,64 @@ tr.entryDeltaStart { background: rgba(230, 184, 77, 0.08); }
 }
 .memoryOld { display: block; margin-top: 3px; color: var(--hot); font: 12px var(--mono); }
 
+/* MT9603 P2P CMD & TP Auto-Fit Card */
+.p2pFormulaBar {
+  border: 1px solid rgba(108, 199, 230, 0.35);
+  background: rgba(108, 199, 230, 0.07);
+  border-radius: 9px;
+  padding: 9px 11px;
+  margin-bottom: 11px;
+  display: grid;
+  gap: 4px;
+}
+.p2pFormulaMain {
+  font: 700 13.5px var(--mono);
+  color: #dff5fc;
+  word-break: break-all;
+}
+.p2pFormulaSub {
+  font: 12.5px var(--mono);
+  color: var(--muted);
+}
+.p2pSyncRow {
+  margin-top: 10px;
+  font-size: 13.5px;
+}
+.p2pCmdCard {
+  margin-top: 11px;
+  border: 1px solid var(--line);
+  background: #08101a;
+  border-radius: 10px;
+  padding: 11px;
+  display: grid;
+  gap: 10px;
+}
+.p2pCardTitle {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+}
+.p2pCellBadge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font: 11px var(--mono);
+  color: var(--ok);
+  background: rgba(120, 196, 148, 0.14);
+  border: 1px solid rgba(120, 196, 148, 0.35);
+}
+.p2pCellBadge.virtual {
+  color: var(--hot);
+  background: rgba(230, 184, 77, 0.12);
+  border-color: rgba(230, 184, 77, 0.35);
+}
+.p2pByteCaption {
+  font: 12.5px var(--mono);
+  color: var(--muted);
+  padding-top: 2px;
+}
+
 /* Drag-and-drop overlay */
 .dropOverlay {
   position: fixed;

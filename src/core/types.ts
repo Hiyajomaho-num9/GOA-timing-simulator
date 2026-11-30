@@ -215,6 +215,56 @@ export type Ek86752bConfig = {
 
 export type LevelShifterConfig = NoLevelShifterConfig | Ek86707aConfig | DualEk86707aConfig | Iml7272bConfig | Ek86752bConfig;
 
+export type P2pProtocol = 'cspi' | 'isp' | 'cmpi' | 'ceds' | 'epi' | 'chpi' | 'manual';
+export type P2pScanArchitecture = '1g1d' | 'drd' | 'trd';
+export type ChpiTpByteSlot =
+  | 'ctrl_l_b0'
+  | 'ctrl_l_b1'
+  | 'ctrl_l_b2'
+  | 'ctrl_l_b3'
+  | 'ctrl_f_b2'
+  | 'ctrl_f_b3'
+  | 'ctrl_f_b4'
+  | 'ctrl_f_b5'
+  | 'ctrl_f_b7'
+  | 'ctrl_f_b8';
+
+export type P2pRegisterEntry = {
+  id: string;
+  sheet: string;
+  group: string;
+  name: string;
+  channel?: number;
+  cmdSlot?: number;
+  value: number;
+  format: 'hex' | 'dec';
+  rawValue: string | number | null;
+  cell?: CellRef;
+};
+
+export type Mt9603P2pConfig = {
+  detectedProtocol: P2pProtocol;
+  protocol: P2pProtocol;
+  rawInterface?: string;
+  architecture: P2pScanArchitecture;
+  laneCount: number;
+  bankCount: number;
+  rd2ndDeDlyTu?: number;
+  hfdeStartPx?: number;
+  hfdeEndPx?: number;
+  gpoRefSyncSel?: number;
+  mftReadHdeSt?: number;
+  epiHsSoeSel?: number;
+  refChannel: number;
+  syncAllChannels: boolean;
+  registers: P2pRegisterEntry[];
+  cmpiOverheadPkts: number;
+  cedsStepPcnt: number;
+  chpiTpByteSlot: ChpiTpByteSlot;
+  chpiStepNs: number;
+  phaseOffsetPcnt: number;
+};
+
 export type TpGeneratorConfig = {
   driverTpWidth: string;
   driverTpPeriod: string;
@@ -262,6 +312,7 @@ export type ParsedWorkbook = {
   sourceFormat?: 'xlsx' | 'xls';
   wasEncrypted?: boolean;
   panelInterface?: string;
+  p2pConfig?: Mt9603P2pConfig;
 };
 
 export type SimulationResult = {
@@ -280,6 +331,7 @@ export type DraftProject = {
   gpos: GpoConfig[];
   levelShifter: LevelShifterConfig;
   tpGenerator?: TpGeneratorConfig;
+  p2pConfig?: Mt9603P2pConfig;
   rstGpo?: number;
   manualEdges?: Edge[];
   measurements: Measurement[];

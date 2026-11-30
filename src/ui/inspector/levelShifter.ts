@@ -1,14 +1,27 @@
 import {
   defaultTpGeneratorConfig,
   ek86707aSet1OutputCount,
+  type ChpiTpByteSlot,
   type DualEk86707aConfig,
   type Ek86707aConfig,
   type Ek86752bConfig,
   type EkSet1Level,
   type Iml7272bConfig,
   type LevelShifterConfig,
+  type Mt9603P2pConfig,
+  type P2pProtocol,
+  type P2pScanArchitecture,
   type TpGeneratorConfig,
 } from '../../core/types';
+import {
+  CHPI_SLOT_META,
+  P2P_PROTOCOL_LABELS,
+  findCmdRegister,
+  findP2pRegister,
+  fitMt9603Tp,
+  listP2pChannels,
+  parseUint32Input,
+} from '../../core/mt9603P2p';
 import {
   createLevelShifterConfig,
   ek52HumanSummary,
@@ -147,6 +160,8 @@ export function bindLevelShifterEvents(panel: HTMLElement, store: AppStore): voi
     });
   });
 
+  bindMt9603P2pEvents(panel, store);
+
   panel.querySelectorAll<HTMLInputElement>('[data-iml-reg]').forEach((input) => {
     input.addEventListener('change', () => {
       if (store.state.project.levelShifter.model !== 'single-iml7272b') return;
@@ -269,11 +284,242 @@ function inputChangeEk52Field(select: HTMLSelectElement, store: AppStore): void 
   });
 }
 
+function bindMt9603P2pEvents(panel: HTMLElement, store: AppStore): void {
+  panel.querySelector<HTMLSelectElement>('#p2pProtocolSelect')?.addEventListener('change', (ev) => {
+    const proto = (ev.currentTarget as HTMLSelectElement).value as P2pProtocol;
+    store.setP2pProtocol(proto);
+  });
+
+  panel.querySelector<HTMLSelectElement>('#p2pArchSelect')?.addEventListener('change', (ev) => {
+    const arch = (ev.currentTarget as HTMLSelectElement).value as P2pScanArchitecture;
+    store.updateP2pOptions({ architecture: arch }, `切换扫描架构 → ${arch.toUpperCase()}`);
+  });
+
+  panel.querySelector<HTMLSelectElement>('#p2pRefChSelect')?.addEventListener('change', (ev) => {
+    const ch = Number((ev.currentTarget as HTMLSelectElement).value);
+    if (Number.isFinite(ch)) {
+      store.updateP2pOptions({ refChannel: ch }, `切换参考通道 → CH${ch.toString(16).toUpperCase()}`);
+    }
+  });
+
+  panel.querySelector<HTMLSelectElement>('#p2pLaneSelect')?.addEventListener('change', (ev) => {
+    const lanes = Number((ev.currentTarget as HTMLSelectElement).value);
+    if (Number.isFinite(lanes) && lanes > 0) {
+      store.updateP2pOptions({ laneCount: lanes }, `修改 Lane 数 → ${lanes}`);
+    }
+  });
+
+  panel.querySelector<HTMLInputElement>('#p2pSyncAllChk')?.addEventListener('change', (ev) => {
+    const checked = (ev.currentTarget as HTMLInputElement).checked;
+    store.updateP2pOptions({ syncAllChannels: checked }, checked ? '开启全通道同步' : '关闭全通道同步');
+  });
+
+  panel.querySelector<HTMLInputElement>('#p2pPhaseOffsetInput')?.addEventListener('change', (ev) => {
+    const input = ev.currentTarget as HTMLInputElement;
+    const num = Math.round(Number(input.value));
+    if (!Number.isFinite(num)) {
+      store.notify('warn', '相位偏移请输入整数 PCNT（可正可负）');
+      input.value = String(store.state.project.p2pConfig?.phaseOffsetPcnt ?? 0);
+      return;
+    }
+    store.updateP2pOptions({ phaseOffsetPcnt: num }, `校准 TP 相位偏移 ${num >= 0 ? '+' : ''}${num}p`);
+  });
+
+  panel.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-p2p-opt]').forEach((el) => {
+    el.addEventListener('change', () => {
+      const key = el.dataset.p2pOpt;
+      if (key === 'cmpiOverheadPkts') {
+        const v = Math.max(0, Math.min(32, Math.round(Number(el.value))));
+        if (Number.isFinite(v)) store.updateP2pOptions({ cmpiOverheadPkts: v }, `修改 CMPI 补偿 → +${v}pkt`);
+      } else if (key === 'cedsStepPcnt') {
+        const v = Math.max(1, Math.min(64, Math.round(Number(el.value))));
+        if (Number.isFinite(v)) store.updateP2pOptions({ cedsStepPcnt: v }, `修改 CEDS 步进 → ${v}p`);
+      } else if (key === 'chpiTpByteSlot') {
+        store.updateP2pOptions({ chpiTpByteSlot: el.value as ChpiTpByteSlot }, `切换 CHPI TP 槽位 → ${el.value}`);
+      } else if (key === 'chpiStepNs') {
+        const v = Number(el.value);
+        if (Number.isFinite(v) && v > 0) store.updateP2pOptions({ chpiStepNs: v }, `修改 CHPI 步进 → ${v}ns`);
+      }
+    });
+  });
+
+  // Direct GENERAL scalar register (e.g. ISP set_4 / set_5 / set_6 / set_cnt)
+  panel.querySelectorAll<HTMLInputElement>('[data-p2p-reg]').forEach((input) => {
+    input.addEventListener('change', () => {
+      const regId = input.dataset.p2pReg!;
+      const group = input.dataset.p2pGroup ?? 'ISP_Drveir common_Setting';
+      const parsed = parseUint32Input(input.value);
+      const maxVal = regId === 'set_cnt' ? 60 : 255;
+      if (parsed === undefined || parsed > maxVal) {
+        store.notify('warn', `${regId} 必须是 0 ~ ${maxVal} 的整数`);
+        const prev = store.state.project.p2pConfig ? findP2pRegister(store.state.project.p2pConfig, regId)?.value ?? 0 : 0;
+        input.value = String(prev);
+        return;
+      }
+      store.editP2pRegister({ id: regId, group, name: regId, format: 'dec' }, parsed, `修改 ${regId} = ${parsed}`);
+    });
+  });
+
+  // Full 32-bit P2P_CMD<slot> hex editor
+  panel.querySelectorAll<HTMLInputElement>('[data-p2p-cmd-word]').forEach((input) => {
+    input.addEventListener('change', () => {
+      const slot = Number(input.dataset.p2pCmdWord);
+      const parsed = parseUint32Input(input.value);
+      if (!Number.isFinite(slot) || parsed === undefined) {
+        store.notify('warn', '请输入合法的十六进制（如 0x4C04）或十进制数值');
+        return;
+      }
+      const chOverride = input.dataset.p2pChOverride !== undefined ? Number(input.dataset.p2pChOverride) : undefined;
+      if (chOverride !== undefined && Number.isFinite(chOverride)) {
+        const chHex = chOverride.toString(16).toUpperCase();
+        store.editP2pRegister(
+          {
+            id: `cmd${slot}:${chOverride}`,
+            group: `P2P_CMD${slot}`,
+            name: `CH${chHex}_CMD${slot}`,
+            cmdSlot: slot,
+            channel: chOverride,
+            format: 'hex',
+          },
+          parsed,
+          `修改 CH${chHex}_CMD${slot} = 0x${parsed.toString(16).toUpperCase()}`,
+        );
+      } else {
+        store.editP2pCmdWord(slot, parsed, `修改 P2P_CMD${slot} = 0x${parsed.toString(16).toUpperCase()}`);
+      }
+    });
+  });
+
+  // Single byte inside P2P_CMD<slot> (e.g. CMPI bit[15:8] TP width preserving low byte!)
+  panel.querySelectorAll<HTMLInputElement>('[data-p2p-cmd-byte]').forEach((input) => {
+    input.addEventListener('change', () => {
+      const [slotStr, byteStr] = String(input.dataset.p2pCmdByte ?? '').split(':');
+      const slot = Number(slotStr);
+      const byteIdx = Number(byteStr);
+      const parsed = parseUint32Input(input.value);
+      if (!Number.isFinite(slot) || !Number.isFinite(byteIdx) || parsed === undefined || parsed > 255) {
+        store.notify('warn', '字节值必须是 0 ~ 255（或 0x00 ~ 0xFF）');
+        return;
+      }
+      const chOverride = input.dataset.p2pChOverride !== undefined ? Number(input.dataset.p2pChOverride) : undefined;
+      store.editP2pCmdByte(
+        slot,
+        byteIdx,
+        parsed,
+        `修改 CMD${slot} Byte${byteIdx} = ${parsed} (0x${parsed.toString(16).toUpperCase().padStart(2, '0')})`,
+        chOverride,
+      );
+    });
+  });
+
+  // CEDS / EPI CTRE SOE_Start[9:0] & SOE_End[7:0] bitfields
+  panel.querySelectorAll<HTMLInputElement>('[data-p2p-ceds]').forEach((input) => {
+    input.addEventListener('change', () => {
+      const field = input.dataset.p2pCeds;
+      const parsed = parseUint32Input(input.value);
+      const maxVal = field === 'soeStart' ? 1023 : 255;
+      if (parsed === undefined || parsed > maxVal) {
+        store.notify('warn', `${field === 'soeStart' ? 'SOE_Start' : 'SOE_End'} 范围应为 0 ~ ${maxVal}`);
+        return;
+      }
+      if (field === 'soeStart') {
+        store.editCedsSoe({ soeStart: parsed }, `修改 CEDS SOE_Start = ${parsed}`);
+      } else {
+        store.editCedsSoe({ soeEnd: parsed }, `修改 CEDS SOE_End = ${parsed}`);
+      }
+    });
+  });
+}
+
 function mt9603DriverTpPanel(store: AppStore): string {
   const tp = store.state.project.tpGenerator ?? defaultTpGeneratorConfig();
   const timing = store.state.project.timing;
+  const p2p = store.state.project.p2pConfig;
+  const protocol: P2pProtocol = p2p?.protocol ?? 'manual';
+  const detected: P2pProtocol = p2p?.detectedProtocol ?? 'manual';
+  const arch: P2pScanArchitecture = p2p?.architecture ?? '1g1d';
+  const lanes = p2p?.laneCount ?? 12;
+  const refCh = p2p?.refChannel ?? 0;
+  const refHex = refCh.toString(16).toUpperCase();
+  const syncAll = p2p?.syncAllChannels ?? true;
+  const phaseOffset = p2p?.phaseOffsetPcnt ?? 0;
+
+  const fit = p2p && timing && protocol !== 'manual' ? fitMt9603Tp(p2p, timing) : undefined;
   const oneLineUs = timing ? timing.lcntSeconds * 1e6 : 0;
   const linePcnt = timing?.pcntPerLine ?? 0;
+
+  const headerMeta = fit
+    ? `起点 L0.P${fit.startPcnt} · ${(fit.widthSeconds * 1e6).toFixed(3)}us · ${fit.pulsesPerLine === 2 ? 'DRD 2x/L' : fit.pulsesPerLine === 3 ? 'TRD 3x/L' : '1x/L'}`
+    : `起点 L0.P${Math.max(0, 2 + phaseOffset)}`;
+
+  const channels = p2p ? listP2pChannels(p2p.registers) : [];
+  const channelList = channels.length > 0 ? channels : [0];
+  const protocolOptions = (['cspi', 'isp', 'cmpi', 'ceds', 'epi', 'chpi', 'manual'] as P2pProtocol[])
+    .map((p) => {
+      const autoMark = p2p && p === detected && p !== 'manual' ? ' [自动识别]' : '';
+      return selectOption(p, `${P2P_PROTOCOL_LABELS[p]}${autoMark}`, protocol);
+    })
+    .join('');
+
+  const cmdEditorHtml = protocol === 'manual'
+    ? manualTpFieldsHtml(tp, oneLineUs, linePcnt)
+    : p2pProtocolCmdEditorHtml(p2p, protocol, refCh, refHex, timing);
+
+  const formulaBar = fit
+    ? `<div class="p2pFormulaBar">
+        <div class="p2pFormulaMain">${htmlText(fit.formulaText)}</div>
+        <div class="p2pFormulaSub">相位基准：${htmlText(fit.phaseSourceText)}${phaseOffset !== 0 ? ` ${phaseOffset > 0 ? '+' : ''}${phaseOffset}p` : ''} → L0.P${fit.startPcnt}${fit.pulsesPerLine > 1 ? `（同行脉冲：${fit.pulseOffsetsPcnt.map((p) => `P${p}`).join(' / ')}）` : ''}</div>
+      </div>`
+    : `<div class="p2pFormulaBar"><div class="p2pFormulaSub">手动模式：直接指定 Driver_TP 正脉冲宽度与周期（切换上方协议即可读取 GENERAL CMD 自动拟合）。</div></div>`;
+
+  return `
+    <section class="panelSection">
+      <div class="sectionHead">
+        <h3>MT9603 Driver_TP (P2P CMD)</h3>
+        <span class="sectionMeta">${htmlText(headerMeta)}</span>
+      </div>
+      ${formulaBar}
+      <div class="formGrid">
+        <label>P2P 协议
+          <select id="p2pProtocolSelect">${protocolOptions}</select>
+        </label>
+        ${protocol !== 'manual' ? `
+          <label>扫描架构 (周期)
+            <select id="p2pArchSelect">
+              ${selectOption('1g1d', `1G1D (1L = ${oneLineUs.toFixed(2)}us)`, arch)}
+              ${selectOption('drd', `DRD 2G1D (0.5L = ${(oneLineUs / 2).toFixed(2)}us)`, arch)}
+              ${selectOption('trd', `TRD 3G1D (1/3L = ${(oneLineUs / 3).toFixed(2)}us)`, arch)}
+            </select>
+          </label>
+          <label>参考 Driver 通道
+            <select id="p2pRefChSelect">
+              ${channelList.map((ch) => {
+                const h = ch.toString(16).toUpperCase();
+                return selectOption(String(ch), `CH${h}${channels.length > 1 ? ` (共 ${channels.length} 路)` : ''}`, String(refCh));
+              }).join('')}
+            </select>
+          </label>
+          <label>物理 Lane 数
+            <select id="p2pLaneSelect">
+              ${[6, 8, 12, 16, 24].map((n) => selectOption(String(n), `${n} Lanes`, String(lanes))).join('')}
+            </select>
+          </label>
+        ` : ''}
+        <label>相位校准偏移 (PCNT)
+          <input id="p2pPhaseOffsetInput" type="number" step="1" value="${phaseOffset}" title="对齐示波器实测 T9/Td 的水平微调偏移（正值右移，负值左移）" />
+        </label>
+      </div>
+      ${protocol !== 'manual' ? `
+        <label class="check p2pSyncRow">
+          <input id="p2pSyncAllChk" type="checkbox" ${syncAll ? 'checked' : ''} />
+          <span>修改 CMD 时同步写入全部有效通道（CMPI 改 TP 字节时自动保留各通道低 8 位）</span>
+        </label>
+      ` : ''}
+      ${cmdEditorHtml}
+    </section>`;
+}
+
+function manualTpFieldsHtml(tp: TpGeneratorConfig, oneLineUs: number, linePcnt: number): string {
   const periodMode = tp.driverTpPeriodMode ?? 'line';
   const periodInput = periodMode === 'line'
     ? `<label>周期 <input value="1L = ${oneLineUs.toFixed(3)}us / ${linePcnt}p" disabled /></label>`
@@ -281,8 +527,7 @@ function mt9603DriverTpPanel(store: AppStore): string {
       ? `<label>周期 PCNT <input data-tp-generator="driverTpPeriod" value="${htmlAttr(normalizeTpPcntInput(tp.driverTpPeriod, linePcnt))}" /></label>`
       : `<label>周期时间 <input data-tp-generator="driverTpPeriod" value="${htmlAttr(normalizeTpDurationInput(tp.driverTpPeriod, true))}" placeholder="7.4us" /></label>`;
   return `
-    <section class="panelSection">
-      <div class="sectionHead"><h3>MT9603 Driver_TP (data_cmd)</h3><span class="sectionMeta">起点 L0.P2</span></div>
+    <div class="p2pCmdCard">
       <div class="formGrid">
         <label>正脉冲宽度 <input data-tp-generator="driverTpWidth" value="${htmlAttr(normalizeTpDurationInput(tp.driverTpWidth, false))}" /></label>
         <label>周期模式
@@ -294,7 +539,159 @@ function mt9603DriverTpPanel(store: AppStore): string {
         </label>
         ${periodInput}
       </div>
-    </section>`;
+    </div>`;
+}
+
+function p2pProtocolCmdEditorHtml(
+  p2p: Mt9603P2pConfig | undefined,
+  protocol: P2pProtocol,
+  refCh: number,
+  refHex: string,
+  timing: AppStore['state']['project']['timing'],
+): string {
+  const cellBadge = (cell?: { sheet: string; address: string }) =>
+    cell ? `<span class="p2pCellBadge">${htmlText(cell.sheet)}!${htmlText(cell.address)}</span>` : '<span class="p2pCellBadge virtual">虚拟</span>';
+  const hexVal = (v: number) => `0x${(v >>> 0).toString(16).toUpperCase()}`;
+
+  if (protocol === 'cspi' || protocol === 'isp') {
+    const set4 = p2p ? findP2pRegister(p2p, 'set_4') : undefined;
+    const set5 = p2p ? findP2pRegister(p2p, 'set_5') : undefined;
+    const set6 = p2p ? findP2pRegister(p2p, 'set_6') : undefined;
+    const setCnt = p2p ? findP2pRegister(p2p, 'set_cnt') : undefined;
+    const cmd0 = p2p ? findCmdRegister(p2p, 0, refCh) : undefined;
+    const v0 = cmd0?.value ?? 0;
+    const regs = [v0 & 0xff, (v0 >>> 8) & 0xff, (v0 >>> 16) & 0xff, (v0 >>> 24) & 0xff];
+    return `
+      <div class="p2pCmdCard">
+        <div class="p2pCardTitle">${protocol.toUpperCase()} 寄存器（修改实时重绘并记入 Excel 修改表）</div>
+        <div class="formGrid">
+          <label><span>set_5 / SD_REG5 (TP 脉宽) ${cellBadge(set5?.cell)}</span>
+            <input type="number" min="0" max="255" data-p2p-reg="set_5" data-p2p-group="${htmlAttr(set5?.group ?? 'ISP_Drveir common_Setting')}" value="${set5?.value ?? 0}" />
+          </label>
+          <label><span>set_4 / SD_REG4 ${cellBadge(set4?.cell)}</span>
+            <input type="number" min="0" max="255" data-p2p-reg="set_4" data-p2p-group="${htmlAttr(set4?.group ?? 'ISP_Drveir common_Setting')}" value="${set4?.value ?? 0}" />
+          </label>
+          <label><span>set_6 / SD_REG6 ${cellBadge(set6?.cell)}</span>
+            <input type="number" min="0" max="255" data-p2p-reg="set_6" data-p2p-group="${htmlAttr(set6?.group ?? 'ISP_Drveir common_Setting')}" value="${set6?.value ?? 0}" />
+          </label>
+          <label><span>set_cnt ${cellBadge(setCnt?.cell)}</span>
+            <input type="number" min="0" max="60" data-p2p-reg="set_cnt" data-p2p-group="${htmlAttr(setCnt?.group ?? 'ISP_Drveir common_Setting')}" value="${setCnt?.value ?? 0}" />
+          </label>
+          <label><span>CH${refHex}_CMD0 (Reg0~3 Hex) ${cellBadge(cmd0?.cell)}</span>
+            <input data-p2p-cmd-word="0" value="${htmlAttr(hexVal(v0))}" />
+          </label>
+        </div>
+        <div class="p2pByteCaption">CH${refHex}_CMD0 拆解：Reg0=${regs[0]} · Reg1=${regs[1]} · Reg2=${regs[2]} · Reg3=${regs[3]}</div>
+      </div>`;
+  }
+
+  if (protocol === 'cmpi') {
+    const cmd0 = p2p ? findCmdRegister(p2p, 0, refCh) : undefined;
+    const cmd1 = p2p ? findCmdRegister(p2p, 1, refCh) : undefined;
+    const v0 = cmd0?.value ?? 0;
+    const v1 = cmd1?.value ?? 0;
+    const lowByte = v0 & 0xff;
+    const tpByte = (v0 >>> 8) & 0xff;
+    const overhead = p2p?.cmpiOverheadPkts ?? 3;
+    return `
+      <div class="p2pCmdCard">
+        <div class="p2pCardTitle">CMPI 寄存器（APN 6.4：CMD0=CM1，CMD1=CM2）</div>
+        <div class="formGrid">
+          <label><span>TP1 脉宽字节 CMD0[15:8] (Dec) ${cellBadge(cmd0?.cell)}</span>
+            <input type="number" min="0" max="255" data-p2p-cmd-byte="0:1" value="${tpByte}" />
+          </label>
+          <label><span>Packet 同步补偿 (+pkt)</span>
+            <input type="number" min="0" max="32" data-p2p-opt="cmpiOverheadPkts" value="${overhead}" />
+          </label>
+          <label><span>CH${refHex}_CMD0 (CM1 Hex) ${cellBadge(cmd0?.cell)}</span>
+            <input data-p2p-cmd-word="0" value="${htmlAttr(hexVal(v0))}" />
+          </label>
+          <label><span>CH${refHex}_CMD1 (CM2 Hex) ${cellBadge(cmd1?.cell)}</span>
+            <input data-p2p-cmd-word="1" value="${htmlAttr(hexVal(v1))}" />
+          </label>
+        </div>
+        <div class="p2pByteCaption">CH${refHex}_CMD0 拆解：通道模式[7:0]=0x${lowByte.toString(16).toUpperCase().padStart(2, '0')}(${lowByte}) · TP1[15:8]=0x${tpByte.toString(16).toUpperCase().padStart(2, '0')}(${tpByte})</div>
+      </div>`;
+  }
+
+  if (protocol === 'ceds' || protocol === 'epi') {
+    const cmd1 = p2p ? findCmdRegister(p2p, 1, refCh) : undefined;
+    const cmd2 = p2p ? findCmdRegister(p2p, 2, refCh) : undefined;
+    const v1 = cmd1?.value ?? 0;
+    const v2 = cmd2?.value ?? 0;
+    const soeStart = v2 & 0x3ff;
+    const soeEnd = (v2 >>> 10) & 0xff;
+    const stepPcnt = p2p?.cedsStepPcnt ?? 6;
+    return `
+      <div class="p2pCmdCard">
+        <div class="p2pCardTitle">${protocol.toUpperCase()} 寄存器（APN 6.1：CMD1=CTRS，CMD2=CTRE[bit2→bit0]）</div>
+        <div class="formGrid">
+          <label><span>SOE_Start [9:0] (0~1023) ${cellBadge(cmd2?.cell)}</span>
+            <input type="number" min="0" max="1023" data-p2p-ceds="soeStart" value="${soeStart}" />
+          </label>
+          <label><span>SOE_End 脉宽 [17:10] (0~255) ${cellBadge(cmd2?.cell)}</span>
+            <input type="number" min="0" max="255" data-p2p-ceds="soeEnd" value="${soeEnd}" />
+          </label>
+          <label><span>步进单位 (PCNT / step)</span>
+            <input type="number" min="1" max="64" data-p2p-opt="cedsStepPcnt" value="${stepPcnt}" />
+          </label>
+          <label><span>CH${refHex}_CMD2 (CTRE Hex) ${cellBadge(cmd2?.cell)}</span>
+            <input data-p2p-cmd-word="2" value="${htmlAttr(hexVal(v2))}" />
+          </label>
+          <label><span>CH${refHex}_CMD1 (CTRS Hex) ${cellBadge(cmd1?.cell)}</span>
+            <input data-p2p-cmd-word="1" value="${htmlAttr(hexVal(v1))}" />
+          </label>
+        </div>
+        <div class="p2pByteCaption">CTRE 位域：SOE_Start=0x${soeStart.toString(16).toUpperCase()}(${soeStart}) · SOE_End=0x${soeEnd.toString(16).toUpperCase()}(${soeEnd}) · 1 step = ${(stepPcnt * (timing?.pcntSeconds ?? 3.367e-9) * 1e9).toFixed(2)}ns</div>
+      </div>`;
+  }
+
+  // CHPI / USI-T (APN 6.2 Table 6-1)
+  const slot: ChpiTpByteSlot = p2p?.chpiTpByteSlot ?? 'ctrl_l_b1';
+  const meta = CHPI_SLOT_META[slot];
+  const slotCh = meta.channelOverride ?? refCh;
+  const cmd0 = p2p ? findCmdRegister(p2p, 0, 0) : undefined;
+  const cmd3 = p2p ? findCmdRegister(p2p, 3, refCh) : undefined;
+  const cmd5 = p2p ? findCmdRegister(p2p, 5, refCh) : undefined;
+  const cmd6 = p2p ? findCmdRegister(p2p, 6, 0) : undefined;
+  const cmd7 = p2p ? findCmdRegister(p2p, 7, refCh) : undefined;
+  const activeReg = p2p ? findCmdRegister(p2p, meta.cmdSlot, slotCh) : undefined;
+  const activeByteVal = ((activeReg?.value ?? 0) >>> (meta.byteIndex * 8)) & 0xff;
+  const stepNs = p2p?.chpiStepNs ?? 20.202;
+
+  return `
+    <div class="p2pCmdCard">
+      <div class="p2pCardTitle">CHPI 寄存器（APN 6.2 表 6-1：CTRL_L / CTRL_F）</div>
+      <div class="formGrid">
+        <label><span>TP 映射字节槽位</span>
+          <select data-p2p-opt="chpiTpByteSlot">
+            ${(Object.keys(CHPI_SLOT_META) as ChpiTpByteSlot[]).map((k) => selectOption(k, CHPI_SLOT_META[k].label, slot)).join('')}
+          </select>
+        </label>
+        <label><span>TP 字节值 (Dec 0~255) ${cellBadge(activeReg?.cell)}</span>
+          <input type="number" min="0" max="255" data-p2p-cmd-byte="${meta.cmdSlot}:${meta.byteIndex}" ${meta.channelOverride !== undefined ? `data-p2p-ch-override="${meta.channelOverride}"` : ''} value="${activeByteVal}" />
+        </label>
+        <label><span>步进时间 (ns / step)</span>
+          <input type="number" min="0.1" step="0.1" data-p2p-opt="chpiStepNs" value="${stepNs}" />
+        </label>
+        <label><span>CH0_CMD0 (CTRL_L B0~2) ${cellBadge(cmd0?.cell)}</span>
+          <input data-p2p-cmd-word="0" data-p2p-ch-override="0" value="${htmlAttr(hexVal(cmd0?.value ?? 0))}" />
+        </label>
+        <label><span>CH${refHex}_CMD3 (CTRL_L B3) ${cellBadge(cmd3?.cell)}</span>
+          <input data-p2p-cmd-word="3" value="${htmlAttr(hexVal(cmd3?.value ?? 0))}" />
+        </label>
+        <label><span>CH${refHex}_CMD5 (CTRL_F B2~5) ${cellBadge(cmd5?.cell)}</span>
+          <input data-p2p-cmd-word="5" value="${htmlAttr(hexVal(cmd5?.value ?? 0))}" />
+        </label>
+        <label><span>CH0_CMD6 (CTRL_F B7,9~11) ${cellBadge(cmd6?.cell)}</span>
+          <input data-p2p-cmd-word="6" data-p2p-ch-override="0" value="${htmlAttr(hexVal(cmd6?.value ?? 0))}" />
+        </label>
+        <label><span>CH${refHex}_CMD7 (CTRL_F B8) ${cellBadge(cmd7?.cell)}</span>
+          <input data-p2p-cmd-word="7" value="${htmlAttr(hexVal(cmd7?.value ?? 0))}" />
+        </label>
+      </div>
+      <div class="p2pByteCaption">按屏厂 CHPI 规格书选择 CTRL_L / CTRL_F 对应 TP/CS 字节槽位与步进，修改任意 Hex/Dec 立即生效。</div>
+    </div>`;
 }
 
 function iml7272bPanel(store: AppStore, ls: Iml7272bConfig): string {
