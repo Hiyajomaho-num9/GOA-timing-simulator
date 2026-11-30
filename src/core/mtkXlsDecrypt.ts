@@ -31,6 +31,107 @@ export function isOle2Buffer(buffer: ArrayBuffer): boolean {
   return true;
 }
 
+export type Biff8FilepassInfo = {
+  offset: number;
+  length: number;
+  encType: number;
+  vMajor: number;
+  vMinor: number;
+  salt?: Uint8Array;
+};
+
+/**
+ * Scan Workbook Globals for a BIFF8 FILEPASS (0x002F) record.
+ */
+export function findBiff8Filepass(stream: Uint8Array): Biff8FilepassInfo | undefined {
+  const dv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
+  let pos = 0;
+  while (pos + 4 <= stream.length) {
+    const recId = dv.getUint16(pos, true);
+    const recLen = dv.getUint16(pos + 2, true);
+    if (recId === 0x002f) {
+      if (pos + 4 + recLen > stream.length || recLen < 22) {
+        throw new Error('加密的 .xls FILEPASS 头不完整，无法解密。');
+      }
+      const encType = dv.getUint16(pos + 4, true);
+      const vMajor = dv.getUint16(pos + 6, true);
+      const vMinor = dv.getUint16(pos + 8, true);
+      const salt =
+        encType === 0x0001 && vMajor === 0x0001 && vMinor === 0x0001
+          ? Uint8Array.from(stream.subarray(pos + 10, pos + 26))
+          : undefined;
+      return { offset: pos, length: recLen, encType, vMajor, vMinor, salt };
+    }
+    if (recId === 0x000a) break;
+    pos += 4 + recLen;
+  }
+  return undefined;
+}
+
+/**
+ * Symmetric BIFF8 Standard RC4 (VelvetSweatshop) stream transform.
+ * Applying once decrypts encrypted record bodies; applying again to a
+ * finalized BIFF8 stream with the same salt re-encrypts it identically.
+ */
+export function transformBiff8Rc4Stream(
+  stream: Uint8Array,
+  salt: Uint8Array,
+  options: { password?: string; neutralizeFilepass?: boolean } = {},
+): Uint8Array {
+  const password = options.password ?? DEFAULT_BIFF8_PASSWORD;
+  const dv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
+  const pwdUtf16 = encodeUtf16Le(password);
+  const h0 = md5(pwdUtf16);
+  const repeated = new Uint8Array(16 * 21);
+  for (let i = 0; i < 16; i += 1) {
+    repeated.set(h0.subarray(0, 5), i * 21);
+    repeated.set(salt, i * 21 + 5);
+  }
+  const interKey = md5(repeated).subarray(0, 5);
+
+  const xorFull = new Uint8Array(stream.length);
+  const blockSeed = new Uint8Array(9);
+  blockSeed.set(interKey, 0);
+  const blockSeedView = new DataView(blockSeed.buffer);
+
+  const blockCount = Math.ceil(stream.length / 1024);
+  for (let blockIdx = 0; blockIdx < blockCount; blockIdx += 1) {
+    blockSeedView.setUint32(5, blockIdx, true);
+    const blockKey = md5(blockSeed);
+    const start = blockIdx * 1024;
+    const end = Math.min(stream.length, start + 1024);
+    xorFull.set(rc4(blockKey, stream.subarray(start, end)), start);
+  }
+
+  const outStream = new Uint8Array(stream);
+  const outDv = new DataView(outStream.buffer, outStream.byteOffset, outStream.byteLength);
+
+  let pos = 0;
+  while (pos + 4 <= stream.length) {
+    const recId = dv.getUint16(pos, true);
+    const recLen = dv.getUint16(pos + 2, true);
+    const bodyEnd = Math.min(stream.length, pos + 4 + recLen);
+    if (recId === 0x002f) {
+      if (options.neutralizeFilepass) {
+        // Neutralize FILEPASS record ID without shifting BOUNDSHEET byte offsets.
+        outDv.setUint16(pos, 0x0000, true);
+      }
+    } else if (UNENCRYPTED_RECORDS.has(recId)) {
+      // Keep plaintext record body intact.
+    } else if (recId === 0x0085) {
+      // BOUNDSHEET: first 4 bytes (lbPlyPos) are stored unencrypted.
+      if (pos + 8 < bodyEnd) {
+        outStream.set(xorFull.subarray(pos + 8, bodyEnd), pos + 8);
+      }
+    } else if (pos + 4 < bodyEnd) {
+      outStream.set(xorFull.subarray(pos + 4, bodyEnd), pos + 4);
+    }
+    pos += 4 + recLen;
+  }
+
+  return outStream;
+}
+
 /**
  * Transparently decrypt MTK Panel Tool BIFF8 .xls files encrypted with
  * Excel Standard RC4 ("VelvetSweatshop"). Non-OLE2 or unencrypted files
@@ -51,86 +152,20 @@ export function decryptMtkXlsBuffer(
   }
 
   const stream = Uint8Array.from(entry.content);
-  const dv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
-  let pos = 0;
-  let fpPos = -1;
-  let fpLen = 0;
-  while (pos + 4 <= stream.length) {
-    const recId = dv.getUint16(pos, true);
-    const recLen = dv.getUint16(pos + 2, true);
-    if (recId === 0x002f) {
-      fpPos = pos;
-      fpLen = recLen;
-      break;
-    }
-    if (recId === 0x000a) break; // EOF of workbook globals
-    pos += 4 + recLen;
-  }
-
-  if (fpPos < 0) {
+  const fp = findBiff8Filepass(stream);
+  if (!fp) {
     return { buffer, isOle2: true, wasEncrypted: false };
   }
 
-  if (fpPos + 4 + fpLen > stream.length || fpLen < 22) {
-    throw new Error('加密的 .xls FILEPASS 头不完整，无法解密。');
-  }
-
-  const encType = dv.getUint16(fpPos + 4, true);
-  const vMajor = dv.getUint16(fpPos + 6, true);
-  const vMinor = dv.getUint16(fpPos + 8, true);
-
-  if (encType !== 0x0001 || vMajor !== 0x0001 || vMinor !== 0x0001) {
+  if (!fp.salt) {
     // Non-standard RC4 (e.g. XOR or CryptoAPI): return original so SheetJS can try or report.
-    return { buffer, isOle2: true, wasEncrypted: true, scheme: `type=${encType},v=${vMajor}.${vMinor}` };
+    return { buffer, isOle2: true, wasEncrypted: true, scheme: `type=${fp.encType},v=${fp.vMajor}.${fp.vMinor}` };
   }
 
-  const salt = stream.subarray(fpPos + 10, fpPos + 26); // 16 bytes
-  const pwdUtf16 = encodeUtf16Le(password);
-  const h0 = md5(pwdUtf16);
-  const repeated = new Uint8Array(16 * 21);
-  for (let i = 0; i < 16; i += 1) {
-    repeated.set(h0.subarray(0, 5), i * 21);
-    repeated.set(salt, i * 21 + 5);
-  }
-  const interKey = md5(repeated).subarray(0, 5);
-
-  const decFull = new Uint8Array(stream.length);
-  const blockSeed = new Uint8Array(9);
-  blockSeed.set(interKey, 0);
-  const blockSeedView = new DataView(blockSeed.buffer);
-
-  const blockCount = Math.ceil(stream.length / 1024);
-  for (let blockIdx = 0; blockIdx < blockCount; blockIdx += 1) {
-    blockSeedView.setUint32(5, blockIdx, true);
-    const blockKey = md5(blockSeed);
-    const start = blockIdx * 1024;
-    const end = Math.min(stream.length, start + 1024);
-    decFull.set(rc4(blockKey, stream.subarray(start, end)), start);
-  }
-
-  const outStream = new Uint8Array(stream);
-  const outDv = new DataView(outStream.buffer, outStream.byteOffset, outStream.byteLength);
-
-  pos = 0;
-  while (pos + 4 <= stream.length) {
-    const recId = dv.getUint16(pos, true);
-    const recLen = dv.getUint16(pos + 2, true);
-    const bodyEnd = Math.min(stream.length, pos + 4 + recLen);
-    if (recId === 0x002f) {
-      // Neutralize FILEPASS record ID without shifting BOUNDSHEET byte offsets.
-      outDv.setUint16(pos, 0x0000, true);
-    } else if (UNENCRYPTED_RECORDS.has(recId)) {
-      // Keep plaintext record body intact.
-    } else if (recId === 0x0085) {
-      // BOUNDSHEET: first 4 bytes (lbPlyPos) are stored unencrypted.
-      if (pos + 8 < bodyEnd) {
-        outStream.set(decFull.subarray(pos + 8, bodyEnd), pos + 8);
-      }
-    } else if (pos + 4 < bodyEnd) {
-      outStream.set(decFull.subarray(pos + 4, bodyEnd), pos + 4);
-    }
-    pos += 4 + recLen;
-  }
+  const outStream = transformBiff8Rc4Stream(stream, fp.salt, {
+    password,
+    neutralizeFilepass: true,
+  });
 
   entry.content = outStream;
   entry.size = outStream.length;

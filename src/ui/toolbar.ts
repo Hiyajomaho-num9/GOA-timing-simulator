@@ -371,10 +371,17 @@ export function mountToolbar(root: HTMLElement, store: AppStore): ToolbarControl
     const compareCb = root.querySelector<HTMLInputElement>('#menuCompareToggle');
     const memMeta = root.querySelector<HTMLElement>('#menuMemMeta');
     const hasPatches = store.effectivePatches().length > 0;
+    const isXls = store.state.project.parsed?.sourceFormat === 'xls';
     const exXlsx = root.querySelector<HTMLButtonElement>('#menuExportXlsx');
     const exXls = root.querySelector<HTMLButtonElement>('#menuExportXls');
-    if (exXlsx) exXlsx.disabled = !store.state.project.parsed || !hasPatches;
-    if (exXls) exXls.disabled = !store.state.project.parsed || !hasPatches;
+    if (exXlsx) {
+      exXlsx.disabled = !store.state.project.parsed || !hasPatches;
+      exXlsx.textContent = isXls ? '另存 .xlsx（纯数据转换）' : '导出 Patched .xlsx（原格式无损）';
+    }
+    if (exXls) {
+      exXls.disabled = !store.state.project.parsed || !hasPatches;
+      exXls.textContent = isXls ? '导出 Patched .xls（原格式无损）' : '另存 .xls（纯数据转换）';
+    }
     if (compareCb) {
       compareCb.checked = store.state.compareEnabled;
       compareCb.disabled = !store.state.memoryGpos;

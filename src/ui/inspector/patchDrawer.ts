@@ -1,3 +1,5 @@
+import { patchBiff8Xls } from '../../core/biff8Patch';
+import { isOle2Buffer } from '../../core/mtkXlsDecrypt';
 import type { AppStore } from '../../state/store';
 import { downloadBlob, htmlAttr, htmlText } from '../domUtils';
 import { exportPatchedWorkbook, patchXlsxZip } from '../xlsxPatch';
@@ -6,18 +8,29 @@ export function renderPatchDrawerHtml(store: AppStore): string {
   const patches = store.effectivePatches();
   const parsed = store.state.project.parsed;
   const isXlsSource = parsed?.sourceFormat === 'xls';
+  const disabled = !parsed || patches.length === 0 ? 'disabled' : '';
+
+  const exportButtons = isXlsSource
+    ? `
+          <button id="exportPatchedXlsBtn" type="button" class="primaryBtn" ${disabled} title="BIFF8 二进制单元格级无损回写，100% 保留原表格颜色、边框、字体、列宽与 History 页">
+            导出 .xls（原格式无损）
+          </button>
+          <button id="exportPatchedXlsxBtn" type="button" ${disabled} title="跨格式转换为纯数据 .xlsx（不保留原 .xls 样式；如需带样式 .xlsx 请先导出 .xls 再用 Excel 另存）">
+            另存 .xlsx（纯数据）
+          </button>`
+    : `
+          <button id="exportPatchedXlsxBtn" type="button" class="primaryBtn" ${disabled} title="cell 级 ZIP/XML 无损回写，100% 保留原表格样式、列宽与公式">
+            导出 .xlsx（原格式无损）
+          </button>
+          <button id="exportPatchedXlsBtn" type="button" ${disabled} title="跨格式转换为纯数据 .xls（不保留原 .xlsx 样式）">
+            另存 .xls（纯数据）
+          </button>`;
 
   return `
     <section class="panelSection">
       <div class="sectionHead">
         <h3>修改记录 & 导出 (${patches.length})</h3>
-        <div class="sectionActions">
-          <button id="exportPatchedXlsxBtn" type="button" class="primaryBtn" ${!parsed || patches.length === 0 ? 'disabled' : ''}>
-            导出 .xlsx
-          </button>
-          <button id="exportPatchedXlsBtn" type="button" ${!parsed || patches.length === 0 ? 'disabled' : ''} title="导出 BIFF8 .xls 格式">
-            导出 .xls
-          </button>
+        <div class="sectionActions">${exportButtons}
           <button id="revertAllPatchesBtn" type="button" class="dangerBtn" ${patches.length === 0 ? 'disabled' : ''}>
             全部回退
           </button>
@@ -25,8 +38,8 @@ export function renderPatchDrawerHtml(store: AppStore): string {
       </div>
       <p class="hint">
         ${isXlsSource
-          ? '当前源文件为 .xls：已透明解密，可直接导出含全部修改的 .xlsx 或 .xls（BIFF8）。导出后不会清空修改记录，方便继续复核与撤回。'
-          : '当前源文件为 .xlsx：导出 .xlsx 采用 cell 级无损 XML 回写，完整保留原样式与公式。导出后保留记录以便复核。'}
+          ? '当前源文件为 .xls：点击「导出 .xls（原格式无损）」采用 BIFF8 二进制单元格级原地回写，100% 保留原表格样式、颜色、边框、列宽、合并单元格、History 页与原加密；仅跨格式「另存 .xlsx」为纯数据转换。'
+          : '当前源文件为 .xlsx：点击「导出 .xlsx（原格式无损）」采用 cell 级无损 XML 回写，完整保留原样式与公式；仅跨格式「另存 .xls」为纯数据转换。'}
       </p>
       ${patches.length === 0
         ? '<div class="empty">目前没有任何寄存器修改。拖动波形边沿、应用测量修正或编辑表格后，所有改动都会汇总在这里。</div>'
@@ -72,12 +85,20 @@ export function exportPatches(store: AppStore, format: 'xlsx' | 'biff8'): void {
     return;
   }
   try {
+    const srcName = store.state.sourceFileName ?? parsed.fileName;
     const baseName = parsed.fileName.replace(/\.(xlsx|xlsm|xls)$/i, '');
-    if (format === 'xlsx' && parsed.sourceFormat !== 'xls' && store.state.sourceFileBuffer && /\.xlsx$/i.test(store.state.sourceFileName ?? parsed.fileName)) {
-      const out = patchXlsxZip(store.state.sourceFileBuffer, patches);
-      downloadBlob(`${baseName}.patched.xlsx`, out, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    const srcBuf = store.state.sourceFileBuffer;
+    if (format === 'biff8' && parsed.sourceFormat === 'xls' && srcBuf && isOle2Buffer(srcBuf)) {
+      const out = patchBiff8Xls(srcBuf, patches);
+      downloadBlob(`${baseName}.patched.xls`, out, 'application/vnd.ms-excel');
       store.state.lastExportedPatchCount = patches.length;
-      store.notify('ok', `已无损导出 ${baseName}.patched.xlsx（${patches.length} 处修改，列表已保留供复核）`);
+      store.notify('ok', `已原格式无损导出 ${baseName}.patched.xls（${patches.length} 处修改，保留全部原样式与结构）`);
+    } else if (format === 'xlsx' && parsed.sourceFormat !== 'xls' && srcBuf && /\.(xlsx|xlsm)$/i.test(srcName)) {
+      const ext = /\.xlsm$/i.test(srcName) ? 'xlsm' : 'xlsx';
+      const out = patchXlsxZip(srcBuf, patches);
+      downloadBlob(`${baseName}.patched.${ext}`, out, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      store.state.lastExportedPatchCount = patches.length;
+      store.notify('ok', `已原格式无损导出 ${baseName}.patched.${ext}（${patches.length} 处修改，保留全部原样式与公式）`);
     } else {
       const out = exportPatchedWorkbook(parsed.workbook, patches, format);
       const ext = format === 'biff8' ? 'xls' : 'xlsx';
@@ -86,7 +107,7 @@ export function exportPatches(store: AppStore, format: 'xlsx' | 'biff8'): void {
         : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
       downloadBlob(`${baseName}.patched.${ext}`, out, mime);
       store.state.lastExportedPatchCount = patches.length;
-      store.notify('ok', `已导出 ${baseName}.patched.${ext}（${patches.length} 处修改，列表已保留供复核）`);
+      store.notify('warn', `已跨格式另存 ${baseName}.patched.${ext}（${patches.length} 处修改，纯数据不含原样式；如需保留原格式请导出原扩展名）`, 5500);
     }
     store.emit('toolbar', 'patches');
   } catch (error) {
