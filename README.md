@@ -1,122 +1,143 @@
 # GOA Timing Simulator
 
-本项目是 GOA timing 波形调试器，用于按 XLSX 原生寄存器结构调试 MT9216 / MT9603 / MT9633 的 GPIO timing、Level Shifter 输出和 timing measurement。
+面向面板点屏与时序调试工程师的 **GOA Timing 波形仿真与寄存器调参工具**，按原厂 Excel 寄存器结构解析与调试 **MT9216 / MT9603 / MT9633** 的 GPIO Timing、MT9603 多协议 P2P `Driver_TP`、外部 Level Shifter 输出及边沿时序测量，并支持将修改直接回写导出为 `.xlsx` / `.xls`。
 
-![GOA Timing Simulator waveform preview](docs/assets/goa-timing-simulator-preview.jpg)
+- **Windows 免安装正式版（Latest）**：[Releases / Latest](https://github.com/Hiyajomaho-num9/GOA-timing-simulator/releases/latest)
+- **最新开发构建（`main` 自动打包）**：[Releases / nightly](https://github.com/Hiyajomaho-num9/GOA-timing-simulator/releases/tag/nightly)
 
-## 当前范围
+---
 
-- 直接导入 `.xlsx`，老 `.xls` 先由用户自行转换成 `.xlsx`。
-- 第一阶段重点解析 GPIO timing 相关内容。
-- Level Shifter 已支持单 EK86707A、双 EK86707A、单 iML7272B/iML7272BK、单 EK86752B 预览。
-- MT9603 / MT9633 的 Driver_TP 按 data_cmd 特例生成，不强行从 GPO 映射。
-- Timing engine 只使用 XLSX 里的实际寄存器值，不拿 PDF/panel spec 的 `V-total` 参与计算。
+## 核心特性
 
-## 运行
+### 1. 原厂表格直读与无损回写
+- **直接拖入或打开 `.xlsx` / `.xlsm` / `.xls`**：内置纯 TypeScript 实现的 MTK 加密 `.xls`（BIFF8 / Graffito `**`）透明解密，无需手动转格式。
+- **双格式补丁导出**：
+  - 原文件为 `.xlsx` 时，导出 `.xlsx` 采用 **cell 级 ZIP/XML 无损修补**，保留原工作簿样式、公式结构与无关工作表；
+  - 原文件为 `.xls` 时，可直接导出含全部修改的 `.xlsx` 或 `.xls`（BIFF8），并自动兼容 MTK 表格中常见的 `History` 变更日志页。
+- **严格校验**：导入时校验 `Panel` / `GPIO` 表、有效 `PanelHTotal` / `PanelVTotal` 及可识别的 GPO entry，拒绝静默回退到假默认值。
+
+### 2. MT9603 / MT9633 多协议 P2P CMD 解析与 `Driver_TP` 实时拟合
+- **协议与架构自动识别**：根据 `Version -> Panel Interface`、`PanelLinkExtType` 及 `GENERAL` 寄存器自动识别 **`CSPI` / `ISP` / `CMPI` / `CEDS` / `EPI` / `CHPI`**（支持手动切换或切回 `Manual`），并自动判定 **`1G1D` / `DRD (2G1D)` / `TRD (3G1D)`**、Lane 数与 DRD 双脉冲间距 `rd_2nd_de_dly`。
+- **单通道参考 + 全通道同步改参**：可任选一个有效 Driver 通道（默认 `CH0`）作为 `Driver_TP` 参考；实时修改解码字段或 32-bit 十六进制 `P2P_CMD*` 寄存器时，波形即时更新并记录为 `GENERAL!<cell>` 补丁，支持撤销/重做、单格回退和导出回写。
+- **各协议拟合规则**：
+
+| 协议 | 解析寄存器（`GENERAL` 表） | `Driver_TP` 拟合方式 |
+| --- | --- | --- |
+| **CSPI / ISP** | `ISP_Drveir common_Setting`（`set_4..set_15`, `set_cnt`）、`P2P_CMD0` | 脉宽 `set_5 × 2 PCNT`；`1G1D` 位于行尾 `HFDEend + 116p`（支持跨行卷绕），`DRD` 按 `rd_2nd_de_dly × 3 PCNT` 生成双脉冲 |
+| **CMPI** | `CHx_CMD0`（`bit[15:8]` TP 字节）、`CHx_CMD1` | 脉宽 `(TP_byte + overhead) × 6 PCNT`；`DRD` 自动生成双脉冲；同步全通道改 TP 字节时保留各通道低字节（如 960ch `0x04` / 边缘 966ch `0x03`） |
+| **CEDS / EPI** | `P2P_CMD1 (CTRS)`、`P2P_CMD2 (CTRE)` | 按 APN 6.1 解码 `SOE_Start[9:0]` 与 `SOE_End[7:0]`（`CMD2[17:10]`），支持直接改 Start/End 或整字 hex |
+| **CHPI** | `CMD0 (CTRL_L B0-2)`、`CMD3 (B3)`、`CMD5 (CTRL_F B2-5)`、`CMD6 (B7,9-11)`、`CMD7 (B8)` | 按 APN 6.2 Table 6-1 映射，可选屏厂自定义 TP Byte 槽位与步进（ns），支持按字节或整字编辑 |
+| **Manual** | 无（用户自定义脉宽与周期） | 兼容手动设定正脉宽与周期模式（跟随 1 line / 时间 / PCNT） |
+
+### 3. 示波器级波形工作台
+- **双操作模式**：`浏览/测量 (V)` 与 `拖拽边沿 (E)` 清晰分离，防止测量时误拖寄存器。
+- **精准交互**：边沿自动吸附 / 自由选点、框选缩放、滚轮以光标为中心缩放、底部 Minimap 拖拽视口、左侧信号标签拖拽排序、自适应撑满窗口行高、快速跳转（支持 `L100`、`L1.P200`、`200us` 等格式）。
+- **多帧与性能**：支持 `TP↔CK` / `帧头` / `帧尾` / `1F` / `120F` 预设视图，`120F` 长时域查询由 Web Worker 后台按需分桶渲染。
+- **完整撤销体系**：支持 60 步全局 Undo / Redo（`Ctrl+Z` / `Ctrl+Y`）、右侧「修改」抽屉查看净变更 diff、逐格回退或一键全部回退，以及 Memory 快照前后对比。
+
+### 4. Level Shifter 仿真与 `TER / CPV2` 校验
+- 支持 **None（原生 GPO 调试）**、**单 EK86707A**、**双 EK86707A**、**单 iML7272B / iML7272BK**、**单 EK86752B** 输出波形预览，并支持 `LS BIN` 配置导入/导出。
+- 单 EK86707A `TER / CPV2` 自动校验规则：
+  - `CPV2 Repeat_mode_SEL=0 && OCP_SEL=1` → 判定为 `CPV2`
+  - `CPV2 Repeat_mode_SEL=1 && OCP_SEL!=1` → 判定为 `TER`
+  - `CPV2 Repeat_mode_SEL=1 && OCP_SEL=1` → 强告警（帧刷新与二进八出逻辑冲突）
+  - `CPV2 Repeat_mode_SEL=0 && OCP_SEL!=1` → 提示人工确认，不静默猜测
+- `RST` 信号无可靠通用寄存器规则，由用户在界面手动映射。
+
+### 5. 自由测量与一键目标修正
+- 不内置写死的厂商 Spec 模板：用户可任选两个边沿或手动点建立 `T1 / T2 / ...` 测量项。
+- 输入目标值（支持 `ns` / `us` / `ms` / `pcnt` / `lcnt`）后实时显示误差，支持一键修正起点或终点寄存器值：
+  - `pcnt` / `lcnt` 目标随时基自动换算，`ns` / `us` / `ms` 保持物理时间不变；
+  - 同一 entry 同时控制测量起终点时不提供间距修正；
+  - MT9603 修改/拖拽自动避让行尾 PCNT 盲区。
+
+---
+
+## 快速开始
+
+### 直接使用（Windows 桌面端）
+前往 [Releases](https://github.com/Hiyajomaho-num9/GOA-timing-simulator/releases) 下载 `GOA-Timing-Simulator-*-win-x64.exe` 双击运行，将 `.xls` / `.xlsx` 屏参文件直接拖入窗口即可开始调试。
+
+### 本地源码运行与构建
+环境要求：Node.js `^20.19.0 || >=22.12.0`（`.nvmrc` 指定 Node 22），npm 10+。
 
 ```bash
+# 安装锁定依赖（SheetJS 0.20.3 来自 cdn.sheetjs.com）
 npm ci
+
+# 启动本地 Web 开发服务
 npm run dev
+
+# 类型检查 + 全部单元测试（124 项）+ 生产构建
+npm run check
+
+# 打包 Windows 单文件 EXE（Neutralinojs，首次需先拉取固定版本运行时）
+npx neu update
+npm run dist:win
 ```
 
-构建：
+---
 
-```bash
-npm run build
-```
+## 快捷键与画布操作
 
-## 文档
+| 操作 / 快捷键 | 功能 |
+| --- | --- |
+| `V` / `E` | 切换 `浏览/测量` 与 `拖拽边沿` 模式 |
+| `S` | 开关边沿吸附 |
+| `Space` / `0` | 复位当前预设视图 |
+| `+` / `-` 或滚轮 | 以鼠标位置为中心放大 / 缩小时间轴 |
+| `←` / `→` | 浏览模式平移时间轴；编辑模式选中边沿后微调（`±1` / `Shift ±10` / `Ctrl ±100` PCNT） |
+| `Ctrl+Z` / `Ctrl+Y` | 撤销 / 重做（含 GPIO、Combin/Mask、P2P CMD、测量与 LS 配置） |
+| `Esc` | 清除当前选点、选中边沿或关闭弹窗 |
+| 拖拽信号名 / 拖入文件 | 调整波形行显示顺序 / 直接加载 `.xls` `.xlsx` `.xlsm` |
 
-- [GOA Timing XLSX 参数指南](docs/goa-timing-xlsx-parameter-guide.md)：说明 Panel/GPIO/Entry/Mask/Combin/Level Shifter/patch 的当前仿真语义和调参风险点。
+---
 
-## 时间基准
+## 时基与核心仿真语义
 
-MT9216 使用绝对 PCNT 时间：
+### 时间基准
+
+- **MT9216**（`Htotal = PanelHTotal + 1`，`pcntPerLine = Htotal`）：
+  ```text
+  1 pcnt  = 1 / (Htotal × Vtotal × frameRate)
+  1 lcnt  = Htotal × 1 pcnt
+  1 frame = 1 / frameRate
+  ```
+- **MT9603 / MT9633**（半行 PCNT：`pcntPerLine = floor(Htotal / 2)`，`pcntMax = min(floor(PanelMinHTotal / 2 - 1), floor(Htotal / 2 - 9))`）：
+  ```text
+  1 pcnt  = 1 / (pcntPerLine × Vtotal × frameRate)
+  1 lcnt  = pcntPerLine × 1 pcnt
+  1 frame = 1 / frameRate
+  ```
+
+### GPO 核心模型
+- **Entry** 表示电平切换点而非边沿脉冲。
+- **`Repeat_mode_SEL = 0`（by line）**：按行周期重复，行尾电平延续（carry）到下一行行首，禁止修改 LCNT。
+- **`Repeat_mode_SEL = 1`（by frame）**：按一维绝对位置 `LCNT × pcntPerLine + PCNT` 触发，拖拽保持原 FCNT 不隐式跨帧。
+- **Mask**：按 V/H 区域过滤，区域外输出 `Region_other_Value`。
+- **Combin**：严格按真实 `Combin_Type_SEL` 计算融合输出（`raw` 主 GPO + `source` 辅助源 → `merge` 最终输出）。
+
+---
+
+## 自动化 CI 与发布流程
+
+仓库配置了 3 条 GitHub Actions 工作流（`.github/workflows/`）：
+
+- **`ci.yml`**：在 Linux Node 20 / 22 / 24 上执行 `npm run check`（`tsc` 类型检查、全量单元测试、`vite build`）与 `npm audit --audit-level=high`。
+- **`windows-auto-release.yml`**：每次推送到 `main` 分支自动在 `windows-latest` 上编译、校验 PE 与内嵌资源，并滚动更新 [`nightly`](https://github.com/Hiyajomaho-num9/GOA-timing-simulator/releases/tag/nightly) Pre-release（含 `.exe`、`.sha256` 和 `build-info.json`）。
+- **`windows-release.yml`**：同步版本号到 `package.json`、`package-lock.json` 和 `neutralino.config.json` 后推送 `vX.Y.Z` tag，自动构建并发布对应的正式 GitHub Release（仅正式 tag 标记为 Latest）。
+
+---
+
+## 项目结构与延伸文档
 
 ```text
-1pcnt = 1 / (Htotal * Vtotal * frameRate)
-1lcnt = Htotal * 1pcnt
-1frame = 1 / frameRate
+src/
+├── core/                  # 纯 TS 核心引擎：XLSX/加密 XLS 解析、MT9603 P2P CMD 拟合与编辑、GPO/LS 仿真、120F Worker 引擎
+├── state/                 # 响应式 Store、60 步 Undo/Redo、Level Shifter 辅助与映射
+└── ui/                    # Canvas 波形与 Minimap 渲染、工具栏、4 栏 Inspector（GPIO/测量、Combin/Mask、TP/LS、修改导出）
+docs/
+├── goa-timing-xlsx-parameter-guide.md   # Panel / GPIO / Entry / Mask / Combin / LS / Patch 详细参数指南
+├── EK86752B_level_shifter适配审核.md     # EK86752B 适配说明
+└── windows-validation.md                # Windows EXE 实机验收清单
 ```
-
-注意：`PanelHTotal` 寄存器值按当前经验使用 `PanelHTotal + 1` 作为实际 `Htotal`。
-
-## 核心模型
-
-- Entry 是电平切换点，不是 edge trigger。
-- `Repeat_mode_SEL=0` 是 by line，行尾电平 carry 到下一行行首。
-- `Repeat_mode_SEL=1` 是 by frame，entry 按 `LCNT * Htotal + PCNT` 一维绝对位置触发。
-- Mask 按 V/H 区域过滤，区域外输出 `Region_other_Value`。
-- Combin 按真实 `Combin_Type_SEL` 计算，不把辅助源强行理解为 XOR。
-
-## 调参方式
-
-- UI 保留 XLSX 原生结构：sheet / GPO / entry / 原始列名 / cell address。
-- 支持多个详细调参页：Level Shifter、GPIO Timing、Combin/Mask、Signal Mapping、Measurement/Calculator。
-- GPIO 参数通过统一校验后生成 patch，并即时重新计算 raw/source/merge/CK 方波。
-- 手动输入、拖拽和测量修正共用整数、范围、by-line / FCNT 帧边界校验；无效修改不写入。
-
-## 信号规则
-
-- STV、CPV1、CPV2、Driver_TP、Init_TP 默认自动识别。
-- 自动识别优先看 XLSX 寄存器结构和明确端口标注。
-- `raw` 是主 GPO。
-- `source` 是辅助合并源 GPO。
-- `merge` 是按 `Combin_Type_SEL` 融合后的最终输出。
-
-## TER/CPV2 判定
-
-单 EK86707A 当前规则：
-
-- `CPV2 Repeat_mode_SEL=0 && OCP_SEL=1`：该脚作为 CPV2。
-- `CPV2 Repeat_mode_SEL=1 && OCP_SEL!=1`：该脚作为 TER。
-- `CPV2 Repeat_mode_SEL=1 && OCP_SEL=1`：强提醒，frame 刷新与二进八出模式逻辑不匹配。
-- `CPV2 Repeat_mode_SEL=0 && OCP_SEL!=1`：不静默猜，提示用户确认或检查模式。
-
-RST 没有可靠寄存器判定规则，MVP 必须由用户从 XLSX 原生 GPO 表或波形列表手动选择。
-
-## Measurement
-
-不做厂商 timing spec 模板。
-
-- 用户自行选择任意两个边沿。
-- T1/T2/T3 只是用户自定义标签。
-- 工具负责计算、显示、保存和导出 JSON/CSV。
-
-## 验证规则
-
-- `Repeat_mode_SEL=0` by-line 时禁止修改 LCNT。
-- `0 <= PCNT < Htotal`。
-- Driver_TP / Init_TP entry 节点数量默认不允许改。
-- 修改后通过 patch diff 和 patched XLSX 导出。
-- patched XLSX 采用 cell 级 zip/xml 替换，不重新生成整份 workbook。
-
-## 开发与验证
-
-- Node.js：`^20.19.0 || >=22.12.0`；`.nvmrc` 使用 Node 22。
-- npm 10+；提交了完整锁文件，使用 `npm ci` 安装。`packageManager` 记录 npm 10.8.2。
-- `npm run typecheck`：检查应用与测试类型，同时阻止新增未使用的应用符号。
-- `npm test`：执行 `src` 下全部 `*.test.ts`，涵盖仿真、编辑、测量、Worker 客户端和 XLSX 导出回读。
-- `npm run check`：统一运行类型检查、测试和生产构建。GitHub Actions 在 Linux Node 20/22/24 上运行相同检查。
-- XLSX 使用 SheetJS 官方文档提供的 0.20.3 发布包，依赖及完整性摘要锁定在 `package-lock.json`；安装需要访问 `cdn.sheetjs.com`。
-- Windows 首次构建前运行 `npx neu update` 下载配置中固定版本的桌面运行时，再运行 `npm run dist:win`。
-- [Windows 验证清单](docs/windows-validation.md)：本次修复的实机验收项。
-
-## 编辑与测量约定
-
-- 测量 ID 在同一项目内单调递增，删除后不复用。
-- `pcnt` / `lcnt` Target 随时间基准重新换算；`us` / `ms` 等时间单位保持物理时间不变。
-- 起点修正与终点修正方向相反；未绑定测量端点的 entry 明确按手动偏移处理，同时控制两个端点的 entry 不提供间隔修正。
-- 真实边沿消失时测量标记失效；手动选点继续保持绝对位置。
-- 拖拽保持原 FCNT，不能通过 LCNT 隐式跨越 FCNT 指定的帧；跨帧调整需显式修改 FCNT。
-- 导入文件必须包含 `Panel` / `GPIO`、有效的 `PanelHTotal` / `PanelVTotal` 和可识别的 GPO entry，不再使用静默默认时序。
-- XLSX 导出保留被修改单元格的样式和其他属性；写入字面值时移除该单元格原公式，其他 ZIP 项保持原数据。
-
-## 按 tag 自动构建并发布 Windows EXE
-
-将版本号同步到 `package.json`、`package-lock.json` 和 `neutralino.config.json` 后，推送对应的 `vX.Y.Z` tag。
-`Windows tag build` 会在 GitHub 的 Windows runner 上执行检查，下载固定版本桌面运行时，构建并验证已嵌入前端资源的 x64 EXE。
-构建成功后，发布 job 会校验同一次 run 的产物，并在对应 tag 的 GitHub Release 中上传版本化 EXE、SHA-256 校验文件和构建元数据。全部附件上传成功后才发布 Release；正式版本由 GitHub 按版本规则标记 Latest，预发布版本不标记 Latest。
-从 [Releases](https://github.com/Hiyajomaho-num9/GOA-timing-simulator/releases) 下载正式产物。对应 Actions run 的 Artifacts 也保留同一份产物 30 天。
-发布使用 GitHub 自动提供的 `GITHUB_TOKEN`，无需额外配置个人令牌；构建 job 只有读取权限，发布 job 才有 `contents: write`。手动从普通分支运行只构建，选择版本 tag 运行才发布。
-实机界面验证仍按 [Windows 验证清单](docs/windows-validation.md) 执行。
